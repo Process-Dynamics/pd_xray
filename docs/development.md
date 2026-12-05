@@ -50,17 +50,17 @@ The Jetson runs Python 3.10, so code must too (no 3.11+ features; ruff and mypy 
 
 ## Releases
 
-The five packages are released together, with the same version, each requiring its siblings at `~=` that version
+All six packages are released together, with the same version, each requiring its siblings at `~=` that version
 (`test_versions.py` checks this). To release:
 
-1. Set `version` in all five `packages/*/pyproject.toml` and the `~=X.Y.Z` pins between them; build the UI.
+1. Set `version` in all six `packages/*/pyproject.toml` and the `~=X.Y.Z` pins between them; build the UI.
 2. Run all checks, then build the wheels (pure Python, so one set works on x86-64 and the Jetson's aarch64):
 
    ```bash
    rm -rf dist && pip wheel --no-deps -w dist ./packages/pd-xray-*
    ```
 
-3. Tag the commit (`vX.Y.Z`), create a GitHub release for the tag, and attach the five `dist/*.whl` files.
+3. Tag the commit (`vX.Y.Z`), create a GitHub release for the tag, and attach the six `dist/*.whl` files.
    `dist/` is ignored by git; the wheels live only in the release.
 4. Update the version in the README and [installation](installation.md) links (`expanded_assets/vX.Y.Z`).
 

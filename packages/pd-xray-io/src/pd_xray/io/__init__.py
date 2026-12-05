@@ -9,6 +9,7 @@ from pd_xray.io.formats import FileStore, UnsupportedFormatError, open_dataset, 
 from pd_xray.io.mapped import MappedDataset, map_frames
 from pd_xray.io.references import reference_files, reference_frames
 from pd_xray.io.sequence import FileSequence, open_sequence
+from pd_xray.io.text import TextContent, read_text
 from pd_xray.io.writers import supports, write_frames
 
 __all__ = [
@@ -18,6 +19,7 @@ __all__ = [
     "FileSequence",
     "FileStore",
     "MappedDataset",
+    "TextContent",
     "UnsupportedFormatError",
     "compute_value_range",
     "convert",
@@ -25,6 +27,7 @@ __all__ = [
     "map_frames",
     "open_dataset",
     "open_sequence",
+    "read_text",
     "reference_files",
     "reference_frames",
     "supported_extensions",

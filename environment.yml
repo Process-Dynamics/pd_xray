@@ -24,4 +24,5 @@ dependencies:
       - ./packages/pd-xray-storage[all]
       - ./packages/pd-xray-io[all]
       - ./packages/pd-xray-processing
+      - ./packages/pd-xray-tomo
       - ./packages/pd-xray-server

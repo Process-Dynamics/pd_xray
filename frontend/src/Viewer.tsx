@@ -5,6 +5,7 @@
 // display setting, and `onShown` reports which. Loads go through `LatestWins`, so fast scrubbing skips frames instead
 // of queueing them. A processed view first asks the server for a preview (which can take seconds and is abandoned as
 // soon as a newer view is requested), then shows its tiles the same way.
+// Optionally a horizontal line marks an image row (e.g. the sinogram row on a projection) and can be dragged.
 
 import OpenSeadragon from "openseadragon";
 import { useEffect, useRef } from "react";
@@ -33,6 +34,14 @@ const viewKey = (v: View) =>
     v.processing ? JSON.stringify(v.processing.steps) : "",
   ].join("|");
 
+/** A draggable horizontal line at image row `row` (0 … height - 1) of an image `width` pixels wide. */
+export interface RowLine {
+  row: number;
+  width: number;
+  height: number;
+  onChange: (row: number) => void;
+}
+
 const LOAD_TIMEOUT_MS = 60_000; // safety net for tiles: a load that never completes must not block later frames
 
 /** Why a tile failed: tiles load as plain images (fastest), so ask the server again to read its error message. */
@@ -55,9 +64,10 @@ interface Props {
   onLoading: (label: string | null) => void;
   onPreview: (view: View, preview: Preview) => void;
   onError: (message: string) => void;
+  rowLine?: RowLine | null;
 }
 
-export function Viewer({ view, onShown, onLoading, onPreview, onError }: Props) {
+export function Viewer({ view, onShown, onLoading, onPreview, onError, rowLine = null }: Props) {
   const element = useRef<HTMLDivElement>(null);
   const viewer = useRef<OpenSeadragon.Viewer | null>(null);
   const loader = useRef<LatestWins<View> | null>(null);
@@ -65,6 +75,9 @@ export function Viewer({ view, onShown, onLoading, onPreview, onError }: Props) 
   const requested = useRef<string | null>(null); // errors from older requests are not reported
   const callbacks = useRef({ onShown, onLoading, onPreview, onError });
   callbacks.current = { onShown, onLoading, onPreview, onError };
+  const line = useRef<{ element: HTMLDivElement; label: HTMLSpanElement; placed: boolean } | null>(null);
+  const lineState = useRef<RowLine | null>(rowLine);
+  lineState.current = rowLine;
 
   useEffect(() => {
     const osd = OpenSeadragon({
@@ -216,8 +229,40 @@ export function Viewer({ view, onShown, onLoading, onPreview, onError }: Props) 
       (a, b) => viewKey(a) === viewKey(b),
     );
 
+    // The row line: an overlay in viewport coordinates (the image is 1 wide), dragged without panning the image.
+    const lineElement = document.createElement("div");
+    lineElement.className = "row-line";
+    lineElement.title = "Drag to choose the sinogram row";
+    const label = document.createElement("span");
+    lineElement.appendChild(label);
+    const rowAt = (event: Event): number | null => {
+      const state = lineState.current;
+      const pointer = event as MouseEvent;
+      if (!state || typeof pointer.clientY !== "number") return null;
+      const box = osd.element.getBoundingClientRect();
+      const pixel = new OpenSeadragon.Point(pointer.clientX - box.left, pointer.clientY - box.top);
+      const y = osd.viewport.pointFromPixel(pixel).y * state.width;
+      return Math.min(state.height - 1, Math.max(0, Math.floor(y)));
+    };
+    const tracker = new OpenSeadragon.MouseTracker({
+      element: lineElement,
+      preProcessEventHandler: (info) => {
+        if (info.eventType.startsWith("pointer") || info.eventType === "click") {
+          info.stopPropagation = true; // the viewer must not pan while the line is dragged
+          info.preventDefault = true;
+        }
+      },
+      dragHandler: (event) => {
+        const row = rowAt(event.originalEvent as Event);
+        if (row !== null && row !== lineState.current?.row) lineState.current?.onChange(row);
+      },
+    });
+    line.current = { element: lineElement, label, placed: false };
+
     return () => {
       generation++;
+      tracker.destroy();
+      line.current = null;
       loader.current = null;
       viewer.current = null;
       shown.current = null;
@@ -234,6 +279,23 @@ export function Viewer({ view, onShown, onLoading, onPreview, onError }: Props) 
     }
     if (shown.current !== viewKey(view) || loader.current?.busy) loader.current?.request(view);
   }, [view]);
+
+  // Place (or remove) the row line when it changes.
+  useEffect(() => {
+    const osd = viewer.current;
+    const current = line.current;
+    if (!osd || !current) return;
+    if (!rowLine) {
+      if (current.placed) osd.removeOverlay(current.element);
+      current.placed = false;
+      return;
+    }
+    const location = new OpenSeadragon.Rect(0, (rowLine.row + 0.5) / rowLine.width, 1, 0);
+    current.label.textContent = `row ${rowLine.row}`;
+    if (current.placed) osd.updateOverlay(current.element, location);
+    else osd.addOverlay({ element: current.element, location });
+    current.placed = true;
+  }, [rowLine?.row, rowLine?.width, rowLine === null]); // only when the line moves, appears or goes
 
   return (
     <div className="viewer">

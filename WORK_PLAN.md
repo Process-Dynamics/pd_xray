@@ -3,7 +3,7 @@
 One step at a time, in order. A step is done when it meets "Done" and the user has reviewed it.
 `[ ]` todo · `[~]` in progress · `[x]` done. Resolve a step's open decisions before starting it.
 
-**Current:** 1.9: v0.2.0 (adds 4.0 VTK → HDF5) being released; v0.1.0 out. README/docs rewritten for users.
+**Current:** 5.7 reconstruction quality: library preprocessing (`Corrections`) + mirror centre + first full corrected volume built 2026-12-04, central-disc artefact diagnosed, awaiting user review; 5.5 + 5.6 single-tomogram reconstruction (CIL) checked by the user on real data; 5.4 sinogram view built, awaiting review. 5.3a (package split, `pd-xray-tomo`) done (user OK), tomography guide written; 5.3 (flat/dark correction) accepted; 5.2e (tomograms across files) reviewed, 5.2d (File contents page), 5.2c (angles from another file), 5.2b (survive HDF5 crashes) and 5.2a (HDF5 contents page) built, awaiting review; 5.2 (open tomography scans) awaits the real files. Before that, 1.9: v0.2.0 (adds 4.0 VTK → HDF5) being released; v0.1.0 out. README/docs rewritten for users.
 Left: colleague install, Jetson. 2.4b (S3) waits for bucket access; real S3 check of 2.3 too.
 Phase 2 (2.1–2.3) ran before 1.8; 2.4 runs before 1.9.
 Open items: Starlette TestClient warns `httpx` → `httpx2` (harmless); threshold's default value 0 keeps everything.
@@ -255,8 +255,239 @@ View, process and run pipelines on files on a NAS or S3 without copying them fir
 - EDF, VTI.
 - Histogram, line profile, ROI measurements, frame arithmetic.
 
+## Phase 5: Tomography (user request, 2026-11-18)
+
+New raw tomography scans (HDF5) from local folders, the NAS or S3, used like the radiography UI. Later steps are
+defined with the user, one at a time.
+
+### [x] 5.1 Entrance page and Tomography page
+- Pages (react-router): `/` entrance (cards), `/radiography` (the previous UI, unchanged), `/tomography`.
+- `Shell` (nav bar, status bar, job events, server info) shared by all pages; pages get it via `useShell()`.
+- Tomography: file browser + selected scan shown; main area and side panel are placeholders.
+- Server: unknown page paths (no extension, outside `/api`) return `index.html` (`FrontendFiles`).
+- Done: pages switch, reload and bookmark; Radiography works as before; a scan is selectable on Tomography.
+- Built: `frontend/src/Shell.tsx`, `pages/{Home,Radiography,Tomography}Page.tsx` (`App.tsx` → `RadiographyPage`).
+  Leaving Radiography closes its dataset (state is not kept across pages). Checked in headless Chrome: links, direct
+  load of `/tomography`, back button, unknown path → `/`, `pr_110` opens on both pages. Reviewed.
+
+### [~] 5.2 Open tomography scans
+- One HDF5 file per time step; frames in a file are angles. The new raw files' layout isn't known yet (user: assume,
+  fix on errors): detect NXtomo (`image_key`) and Data Exchange; otherwise the user picks the datasets. Never guess.
+- io `pd_xray.io.tomo`: `TomoLayout`, `detect_tomo_layout`, `open_tomo_scan` (projections/darks/flats/angles, scalar
+  metadata), `open_tomo_series` (chosen files → lazy (time, angle, y, x); each file opened when first read, few kept
+  open). `storage=` as elsewhere.
+- Server: detect layout, open a series as a normal dataset (tiles, histogram), scan info per time step.
+- UI: tick files in a folder (or click one) → open; time + angle sliders; scan info panel (angles, darks/flats,
+  scalars); contrast/histogram. Left panel resizable (both pages).
+- Done: synthetic NXtomo/DX/custom files (tests) and a large synthetic series open lazily and scrub; works over SFTP.
+- Built: io `pd_xray.io.tomo` (`hdf5.read_h5` shared with `HDF5Dataset`); `TomoSeries.scan(t)` context keeps a file
+  open while used, LRU-closes others (`max_open=4`). Server: `GET /api/tomo/layout`, `POST /api/tomo` (files in time
+  order, optional layout; registers a normal dataset), `GET /api/datasets/{id}/tomo/{t}`. UI: `FileBrowser`
+  `onOpenFiles` (tick boxes, Shift ranges, All/None/Open; non-HDF5 disabled), `TomoLayoutDialog`, `TomographyPage`
+  (viewer, time/angle sliders, `DisplayPanel` without tone/dataset range, scan panel, reopen after server restart).
+  Browser width: drag handle, CSS `--browser-width`, localStorage.
+- Measured on synthetic NXtomo (3 × 2.1 GB, 500 × 1024 × 2048 uint16, 10 darks, 20 flats), idle machine: Python open
+  29 ms, frame 4–7 ms; SFTP stand-in open 47 ms, frame 17–33 ms (new time step included); UI open → scan info 0.1 s,
+  next time step's info 32 ms. Py3.10 tested. Real new files not tried yet (user reports errors).
+
+### [~] 5.2a HDF5 contents page (user request: understand the new raw files)
+- Page `/hdf5`: click an HDF5 file → full tree (groups, datasets, links, all attributes, small values). No viewer.
+- Built: io `hdf5.hdf5_tree` → `HDF5Node` list (values ≤ 1000 elements, first 20 of longer 1D, links not followed,
+  per-entry errors, ≤ 50 000 entries). Server `GET /api/hdf5/tree` (`file_at` helper shared with inspect and tomo
+  layout). UI `Hdf5Page` (filter, expand all, distinct values/range), `FileBrowser` `onPickFile`. 2.1 GB file listed
+  in 36 ms in the UI. Tested local + connection (test store); not tried on the real files.
+
+### [~] 5.2b Survive HDF5 crashes (user: some files segfault and kill the server)
+- Server `isolated.run_isolated`: first touch of an HDF5 file runs in a child (forkserver, readers preloaded): contents,
+  inspect, tomo layout, test open (`probe_dataset`: structure + first frame; `probe_tomo`: + first dark/flat). Tomo:
+  io `TomoSeries(check=)` runs the probe once per file before first open. Connection files: the child reads through a
+  pipe served by the parent's open file. Child death → `HDF5CrashError` (400); other child errors → "Could not read
+  …". `faulthandler` on in `pd-xray serve` and children (stack in the terminal).
+- Found while testing: HDF5 references in values/attributes broke the listing (deepcopy) → shown as text.
+- Measured: fuzzed copies of a test file: 3/200 real HDF5 segfaults, all reported, server alive. Child overhead
+  ~40–70 ms per call (first call after start 0.5 s). Not covered: frame reads after the test open (in-process).
+
+### [~] 5.2c Angles from another file (user: one angles file for the whole experiment; pick file + dataset)
+- io `TomoLayout.angles_file` (same storage as the scans; angles must be 1D numbers, else `TomoLayoutError`).
+  Server: `angles_file` checked like any file (roots/connection) and stored resolved. Isolation child can now read
+  several files on a connection (pipe requests carry the path). UI: scan panel "Angles from" + Another file… (click
+  in browser) → `AnglesDialog` (1D numeric, ✓ matching length) → reopen; choice kept for later opens on the same
+  connection; Clear (detected layouts: re-detect). Headless Chrome checked locally; not tried over SFTP or on real files.
+
+### [~] 5.2d File contents page (user: HDF5 page → general file inspector; JSON, txt, Markdown for now)
+- `/contents` (nav "File contents"; `/hdf5` redirects). Server `GET /api/text` (txt/log/csv/json/md/markdown, first 5 MB,
+  UTF-8 with replacement, refuses binary). UI `ContentsPage` + `contents/` views: `Hdf5View` (former page),
+  `JsonView` (tree, filter, Expand/Collapse, formatted text, parse errors), `TextView` (wrap, find lines).
+  `FileBrowser` `pickable`. Checked in headless Chrome (all kinds, 1200-item array, 20k-line log, invalid JSON).
+
+### [~] 5.2e Tomograms across files (user: files hold a projection stream; tomograms span files)
+- Example: 75 tomograms × 960 projections over 12 files × 6000 (`…_prj0` … `…_prj11`). io `TomoSeries` rewritten:
+  files' projections in order = one sequence; tomogram t = t·P … t·P + P - 1; keywords `projections_per_tomogram`,
+  `n_tomograms`, `tomograms`, `counts`; `parts(i)`, `angles(i)` (angles file per tomogram or whole sequence, else
+  files' own joined); `scan(file)` now by file. Server: `POST /api/tomo/count` (isolated child counts all files,
+  checks frame shape), `POST /api/tomo` + structure, tomogram info per time step. UI: `TomoStructureDialog` (P, count,
+  list `0, 5, 10-20`; `tomograms.ts` + tests), tomogram panel ("Read from" files/ranges). Checked in headless Chrome on
+  12 synthetic files (values = sequence index, also across a file boundary). Darks/flats from separate files: 5.3.
+
+### [~] 5.3 Flat/dark correction (darks/flats in their own files)
+- Discussed first (user): standard practice = (P − D)/(F − D) per projection like radiography; tomography adds
+  separate reference scans, drift over long scans (before/after interpolation, air-region, dynamic eigen flats), −ln
+  for reconstruction, rings from flat errors. User: refs at random intervals (usually before/after), same exposure/ROI;
+  raw view now; absorption default, phase contrast later; keep separate from radiography; easy version first.
+- Built: processing `pd_xray.processing.tomography.flat_field_correct` (transmission / absorption; separate from
+  `operations.flat_field`). Server: `POST /api/datasets/{id}/tomo/correction` job: each reference file summed in the
+  isolated child (`isolated.frame_sum`), means cached; result = new dataset (`map_frames` view, options
+  `tomo_correction`). UI: `TomoCorrection.tsx` (panel + dataset dialog), browser tick bar "Use as darks/flats",
+  Raw/Corrected switch with own contrast; reapplied after reopen. Fixed: `addJob` no longer replaces a newer job
+  snapshot (instant jobs looked stuck). Checked in headless Chrome: T and −ln T exact on synthetic data.
+- Not yet: interpolation between flat sets, cancel within a file, exporting corrected data, phase retrieval.
+### [~] 5.3a Package split: `pd-xray-tomo` (user: tomography code in its own package for notebooks/other projects)
+- New package `pd-xray-tomo` → `pd_xray.tomo` (core, io[hdf5]; reconstruction later): `scans` (from `io.tomo`, +
+  `count_projections` from the server), `references` (`sum_frames`, `average_references`, from the server),
+  `correction` (from `processing.tomography`). Not released before, so no old import paths kept.
+- io: `hdf5` helpers made public for sibling packages (`h5py_module`, `to_python`, `dataset_attrs`, `checked_extent`;
+  module `__all__`); `read_text` (from the server's /api/text). Server keeps only the web layer (isolated wrappers).
+- Env files, mypy.ini, CLAUDE.md layout/dependency rule, READMEs, docs (`docs/tomo.md`; io/processing point there).
+  `test_versions` now counts any number of packages and accepts extras with digits (`[hdf5]`).
+- Checked: 130 tests on 3.12 and on 3.10 (non-editable installs); wheel builds; notebook-style script = UI result.
+- `docs/tomo.md` rewritten as a scripts/notebooks guide (workflow, inspecting files, layouts, tomograms, references,
+  correction, saving, NAS); every code block run on synthetic data. `flat_field_correct` now takes stacks and
+  sinograms (references match the last axes).
+
+### [~] 5.4 Sinogram view (one row across all angles)
+- Also for checking the centre of rotation and rings before reconstruction.
+- Real data (user, 2026-12-03): one ~100 KB file per tomogram, `/exchange/data` (960, 2016, 2016) uint16 = HDF5
+  virtual dataset → `./_device_data/GigaFRoST/<scan>_prj.h5:/02-tomcat-gf/data` (relative source paths).
+  Risks: missing source → HDF5 returns fill values silently (must check sources exist); file-object (SFTP) opens
+  can't resolve sources. File contents page shows `stored_bytes=0` and doesn't flag virtual datasets yet.
+  Sources: (80, 2016, 2016) uint16, chunks (2, 2016, 2016), uncompressed, 12 files per tomogram, written in parallel.
+  Measured locally: sinogram `d[:, 1008, :]` 0.11 s vs one frame 0.004 s (only needed bytes read, not 7.8 GB).
+- Decided (user): row chosen by dragging a line on the projection; one sinogram on demand (not all rows to disk);
+  follows the Raw/Corrected switch; centre line in 5.5. Reading = existing `TomoSeries[t, :, y, :]` (no new reader).
+- Built (user: BUILD): io `missing_virtual_sources` (relative names resolved next to the VDS file, as HDF5 does;
+  checked). tomo: `TomoScan` refuses a VDS with missing sources, or opened through a connection (sources can't be
+  found); `sinogram(projections, row, *, time, dark, flat, output)` (references' row). Server: `SinogramView` (axes
+  time, row, y, x with y = angle, metadata `image_axes`; core needs image axes y, x), `POST
+  /api/datasets/{id}/tomo/sinograms` for raw or corrected views, read per frame through the normal tile routes (no
+  job: 0.1 s). UI: Projections/Sinogram switch, draggable row line (`Viewer` `rowLine`), time/row sliders, shares
+  the source view's contrast. Docs: tomo.md, web_app.md, io.md, tomo README.
+- Checked: 136 Python tests; headless Chrome on a synthetic VDS (960 × 256 × 512 over 12 source files): drag 128 →
+  151, sinusoids continuous across all sources. User tests in `examples/sinogram.ipynb`.
+- Not yet: File contents page doesn't flag virtual datasets; centre line (5.5).
+
+### [~] 5.5 + 5.6 Single-tomogram reconstruction pipeline (user: BUILD; notebooks to test, scripts for long runs)
+
+#### 5.5 One slice with CIL (notebook)
+- Single tomogram first (not a time series). Data: parallel-beam synchrotron, 960 projections of 2016 × 2016 uint16.
+- Corrected sinogram (−ln T) → CIL parallel geometry → FBP (ASTRA GPU). Check the GPU runs (CUDA, see D13).
+- Centre of rotation: CIL `CentreOfRotationCorrector` (`xcorrelation` = 0°/flipped 180°, `image_sharpness`);
+  compare with the acquisition config files; user checks the slices by eye. Never assume the frame centre.
+
+#### 5.6 Whole volume in slabs (library)
+- Slab = detector rows y0..y1 across all angles → slices y0..y1 → HDF5. Per row ≈ 7.7 MB sinogram + 16.3 MB slice
+  (float32), so ~100–150 rows per 4 GB; measure. Read speed depends on HDF5 chunking: measure on real files.
+- Progress callback + cancel token; never the whole tomogram in memory.
+- Built: tomo `reconstruction` (CIL imported lazily, `MissingDependencyError` with the conda command):
+  `acquisition_geometry` (ASTRA label order), `find_centre` (CIL `image_sharpness` with ASTRA, or `xcorrelation`),
+  `reconstruct_slice` (FBP, ASTRA), `reconstruct_tomogram` (slabs of rows → HDF5 `volume` (z, y, x) float32, chunked
+  per slice, attrs; `.partial` renamed at the end, deleted on error/cancel; refuses to overwrite). Angle unit is
+  required. Centre = offset px from the detector centre, + = higher columns (checked by eye: axis col =
+  (w − 1)/2 + offset). Script `examples/pd-xray-tomo/reconstruct.py`. Docs: tomo.md §8, installation.md, README.
+- Env: CIL 26.0.0 + ASTRA 2.5.0 + matplotlib-base 3.11.2 (CIL's processors import matplotlib but conda doesn't
+  pull it) added to `environment-dev.yml` (channel ccpi after conda-forge) and installed in pd-xray-dev; only
+  additions, no pin changed. ASTRA CUDA 13.5 runtime works on driver 580 (D13 risk resolved).
+- Checked: 3 tests (centre value/sign within 0.3 px, slice values, slabs = single slices, cancel leaves nothing);
+  synthetic VDS: sharpness 4.69 px for true 4.5. Sharpness fails on detectors < ~128 px.
+- Fixed 2026-12-03 (real data: sharpness failed, "requested tolerance (0.08 px)"): at 2016 px CIL's sharpness score
+  alternates between whole/half-pixel offsets (interpolation), larger than the real dip, so its search fails at
+  every binning, even noise-free. `find_centre` default is now `xcorrelation` with tolerance = one angle step
+  (0 … 179.81° works; 0.3 px off at 115 counts); sharpness gets `smoothing`, `initial_binning` (σ 3, bin 4, range
+  100 worked). Test with a 2016 px noisy phantom.
+- Fixed 2026-12-03: CIL xcorrelation isn't normalised; the ~1.1 air baseline pulled it to ~0 px (2.5 -> 0.06 in a
+  test). `find_centre` subtracts the sinogram's 1st percentile first (test added). Earlier real-data centres: redo.
+- Built 2026-12-03: notebook `examples/pd-xray-tomo/reconstruction.ipynb` (report, centre checks, slice, filters,
+  RingRemover test, volume, JSON summary); run end to end on a synthetic VDS file (256 px, ring, 0.32 open beam).
+- Real data note: in air, projections are ~0.32 of the flats (172 vs 407 counts, dark 58), stable over the scan and
+  flats; same 1 ms exposure per user. Cause unknown (beamline). Adds ~1.1 to absorption; air normalisation = option.
+- Not yet: user's check on real data in a notebook; reading speed of a whole real tomogram; time series.
+
+### [~] 5.7 Reconstruction quality sweep (user: WRITE; clean, sharp slices for segmentation of microstructures)
+
+Goal: segmentation-ready volumes (low noise, sharp phase boundaries, no rings/zingers/rim) for the Al-Cu-Fe-Si
+intermetallic network. Test in `examples/pd-xray-tomo/reconstruction_sweep.ipynb`, then move the chosen steps into
+the library and `reconstruction.ipynb` / `reconstruct.py`. `reconstruction.ipynb` = reconstruct only, no testing.
+
+Data facts (067_Al5CuFeSi_01_RT_LQ, 2026-12-04 run): 960 proj 11.34–191.22° (step 0.189°), 2016², 12-bit
+(max 4095); open beam ~115 counts above dark (0.326 of flats, +2.1 % drift); dark 0/1, flat 0, projection 0 bad;
+82 hot + 15 dead pixels; phase-contrast edge fringes; centre −1.81 px (mirror −1.76). FBP ram-lak: CNR ~2–3.
+Beam polychromatic (FE filter 4 mm), pixel 1.1 µm, sample–detector 100 mm, exposure 0.995 ms, LuAG:Ce 50 µm, 10x.
+Later tomograms of a series change with time: no averaging over tomograms.
+
+Stages (each on/off, swept one at a time against `CHOSEN`, measured on fixed masks):
+- A raw: frame selection; defect map (hot/weak/saturated/flat outliers) + zingers (> k Poisson σ from 3x3 median),
+  3x3 median replacement. Sweep k = 8, 5, 3.
+- B transmission: flux normalisation by air columns per projection (removes offset, drift, rim).
+- C Paganin (CIL `PaganinProcessor`, verified = textbook filter to 1e-7): sweep width √α/pixel 0–8 px (energy
+  unknown, so width not δ/β; δ/β = 300 at 30 keV ≈ 9 px).
+- D rings: CIL `RingRemover` (decNum/wname/sigma), 4 settings; difference images.
+- E sinogram edge padding 0–512 px (FBP rim).
+- F FBP filters + cutoff; SIRT 50/200; FISTA-TV α = 0.03–0.3 α₀ (α₀ = ½‖Ax_FBP − b‖²/TV(x_FBP)), x ≥ 0.
+- G slice denoising: Gaussian (baseline curve), median, NLM (h × estimated σ), TV-Chambolle.
+- Metrics: noise σ (eroded matrix mask), CNR (bright phase vs matrix), edge σ (erf fit of ~5000 averaged profiles
+  across reference boundaries), ring % of contrast, s/slice; Otsu previews; CNR vs edge σ trade-off plot per stage.
+- Saves figures + all metrics + settings as JSON (`SAVE_RESULTS`).
+
+First results (2026-12-04, row 1008, zoom 353:857 x 756:1260; centre −1.51 px after cleaning):
+| Pipeline | CNR | edge σ px | s/slice |
+|---|---|---|---|
+| baseline (reconstruction.ipynb: FBP ram-lak) | 1.4 | 0.98 | 0.05 |
+| Paganin 2 px + rings + Shepp-Logan (CHOSEN) | 8.6 | 1.60 | 0.2 |
+| Paganin 3 px + Hann | 11.1 | 1.90 | 0.2 |
+| CHOSEN + NLM h = 2σ (2D) | 12.7 | 1.44 | 2.5 |
+| Paganin 2 px + FISTA-TV 0.1 α₀ (CPU TV) | 20.2 | 1.24 | 57–66 |
+| Paganin 1 px + FISTA-TV 0.1 α₀ | 13.0 | 0.92 | 60 |
+- Paganin dominates (CNR ×5 at 2 px); best 2–3 px, wider only blurs. SIRT worse than TV. Ring defaults safe;
+  decNum 6/db25/σ 3 removes signal. Defects/zingers/flux/padding: no change in the zoom (Paganin smooths spikes).
+- User: the alumina tube + SiC crucible always fit the FOV horizontally (longer than the FOV vertically), so edge
+  columns are air: the 0.33 ratio is a real flats/projections mismatch (left 0.325 vs right 0.335 at row 1008;
+  0.307–0.335 over rows). User: Paganin 3 px sharpest, 5 px segments cleaner; FBP filters look alike; TV looks
+  unnatural but segments well; CHOSEN still shows rings and a bright centre.
+- Fixed: NLM/TV denoising strength from the matrix noise (skimage `estimate_sigma` underestimates correlated noise).
+
+Second round (2026-12-04/05, user: BUILD):
+- Centre: `"mirror"` method (default), −1.71…−1.77 px over the height: no tilt, −1.74 for the volume.
+- Library `pd_xray.tomo.preprocessing` (`Corrections`, `prepare_block`, defects, zingers, flux, CIL Paganin,
+  rings, padding); slabs equal one block (tested). 152 tests.
+- Central disc = detector row bands (952–953, 1006–1009, 1062–1063, 1078; 5–8 %, projections only): found by
+  `find_projection_defects`, filled by `fill_defects`. Ask the beamline about them.
+- Full corrected volume, 660 s: settings in docs/tomo.md "Default reconstruction", script
+  `examples/pd-xray-tomo/reconstruct_corrected.py`. Left: axis streak, weak horizontal texture.
+- User: "Use CIL, never invent the wheel" → Paganin = CIL wrapper (CIL odd-size shift bug worked around).
+  Home-made, kept for now: mirror centre, `find_projection_defects`, `fill_defects`, threaded median.
+- Viewing: napari 0.10 + PyQt6 (dev env), `view_volumes.py`; over `ssh -X` too slow (user); VNC untested.
+- User: no reduced-voxel copies as data (`bin_volume.py` = quick look only); keep full resolution, chunk well.
+- Open: Paganin 3 vs 5 px; algotom stripes; HQ scan (2000 angles); segmentation (simple, then nnU-Net, own env).
+
+### [ ] 5.8 Crop to the sample, full-resolution chunked output (user step 1)
+- Reconstruct only the sample: user gives sample diameter (mm) + pixel size (µm) → smaller CIL `ImageGeometry`
+  (sample is ~60 px off-axis: also its centre). Losing some edge is OK.
+- Write full resolution in 3D chunks (e.g. 64³–128³, compressed?) so xz/yz and remote reads are fast; check Fiji.
+
+### [ ] 5.9 Default reconstruction parameters (user step 2)
+- The 5.7 settings become the defaults (library + `reconstruct.py` options, config file per scan). User studies
+  them first (docs/tomo.md table).
+
+### [ ] 5.10 Automated pipeline (user step 3)
+- Synology → reconstruct → S3, with `pd_xray.storage`; job per tomogram, logs, resumable.
+
+### [ ] 5.11 Volume viewer in our frontend (user step 4)
+- 2D first: xy, xz, yz slices with sliders, served from the chunked volumes.
+
+### [ ] 5.12 Time series (user step 5; main goal: temporal changes)
+- Reconstruct every tomogram of a series with the same settings; time slider in the viewer; no averaging over time.
+
 ## Backlog
-Tomography and 3D views, Zarr/remote-friendly layout, segmentation/dendrite analysis, CIL, auth.
+3D views, Zarr/remote-friendly layout, segmentation/dendrite analysis, auth, reconstruction on Jetson / in the UI.
 
 ## Open decisions
 
@@ -343,7 +574,34 @@ Tomography and 3D views, Zarr/remote-friendly layout, segmentation/dendrite anal
 - 2026-10-27: VTK legacy reader in io (4.0, user request): `open_vtk`/`open_vtk_series` only, not in `open_dataset`
   (web app doesn't list `.vtk`). Native-endian values. Series stacked to 4D (time, z, y, x). Only binary
   STRUCTURED_POINTS with one scalar field. NumPy only, no extra.
+- 2026-11-18: 5.3a: sixth package `pd-xray-tomo` (`pd_xray.tomo`) for everything tomography-specific (user request);
+  dependency direction core ← storage, io, processing ← tomo ← server. Same version/pinning rule (D9).
+- 2026-11-18: 5.3: tomography flat/dark correction kept apart from radiography (own module, endpoint, panel). One
+  averaged dark and flat (mean) from user-chosen files; corrected view is a separate dataset (raw untouched).
+- 2026-11-18: 5.2e: tomograms are cut from the files' joined projection stream (P per tomogram, user-given; files in
+  natural order). Selection typed as a list (`0, 5, 10-20`). Counting all files at open (in the isolated child)
+  instead of assuming equal files. Darks/flats are in separate files (user) → with 5.3.
+- 2026-11-18: 5.2d: Markdown shown as plain text (user: no markdown/sanitiser dependency); JSON as a collapsible
+  tree. Text files capped at 5 MB in the UI. Only .txt/.log/.csv/.json/.md/.markdown for now (CSV as plain text).
+- 2026-11-18: 5.2c: user's angles are in one separate HDF5 file for all time steps; user picks file + dataset (no
+  name matching). Kept in the page for later opens on the same connection (visible, Clear).
+- 2026-11-18: 5.2b: segfaults can't be caught in-process → first touch of each HDF5 file in a child process
+  (multiprocessing forkserver, stdlib). Frame reads stay in-process (speed); the test open reads the first frame.
+- 2026-11-18: 5.2a: user's real files gave errors in 5.2; user asked for an HDF5 contents page first (lists
+  everything, no visualisation). Page `/hdf5`, nav "HDF5 contents". Small datasets' values shown (≤ 1000 elements).
+- 2026-11-18: 5.2: new raw files' layout unknown (user: don't inspect, assume and fix on errors). NXtomo and Data
+  Exchange detected, else the user picks datasets. User chooses which time-step files to open (experiments ~500 GB,
+  files ~2 GB); files read lazily. First view: projections + scan info; flat-field toggle (5.3) and sinogram (5.4)
+  as separate steps. File browser resizable on all pages.
+- 2026-11-18: Tomography work starts (Phase 5). Entrance page + pages "Radiography" (previous UI) and "Tomography".
+  Routing with react-router 7.18.5 (mature v7 line; v8 only 5 months old), clean URLs; the server falls back to
+  index.html for page paths. Tomography first shows the layout and file browser only.
 - 2026-10-26: 2.4a reviewed. D9: releases are GitHub Release wheels installed with `--find-links` (no PyPI for
   now). Packages require their siblings at the same minor version (`~=`). imagecodecs pinned to 2026.8.16: every
   release allowing NumPy 1.x needs c-blosc2 2.x, which conflicts with hdf5plugin 7.1.0; conda-forge's build runs on
   NumPy 1.26 (pip check warns, documented).
+- 2026-12-03: D13 reconstruction with CIL 26.0.0 + astra-toolbox 2.5.0 (CUDA), conda-forge + ccpi channels, in
+  `environment-dev.yml` only, x86 only (Jetson later). Not in any `pyproject.toml` (CIL is not on PyPI);
+  `pd_xray.tomo` imports CIL lazily with an "install with conda" error. No server/UI reconstruction. Dry-run solve
+  kept all our pins (numpy 1.26.4, scipy 1.15.2, h5py 3.16.0, scikit-image 0.25.2); it picked cuda-version 13.5 on
+  driver 580 (CUDA 13.0): untested, pin `cuda-version=13.0` if ASTRA fails.

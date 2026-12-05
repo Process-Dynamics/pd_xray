@@ -1,23 +1,25 @@
 """Datasets opened by the UI, with cached frames, pyramid levels and rendered tiles."""
 
 import hashlib
+import itertools
 import json
 import math
 import threading
 import time
 import uuid
 from collections import OrderedDict
-from collections.abc import Sequence
-from dataclasses import dataclass
+from collections.abc import Callable, Sequence
+from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
 
 import numpy as np
 from numpy.typing import NDArray
 
-from pd_xray.core import CHANNEL, CancelToken, PdXrayError, Progress, frame_axes
-from pd_xray.io import Dataset, open_dataset, open_sequence
+from pd_xray.core import CHANNEL, TIME, CancelToken, PdXrayError, Progress, X, Y, frame_axes
+from pd_xray.io import Dataset, map_frames, open_dataset, open_sequence
 from pd_xray.io import reference_files as named_files
+from pd_xray.io.dataset import split_key
 from pd_xray.processing import Pipeline
 from pd_xray.processing.pipeline import Reference
 from pd_xray.server.cache import LRUCache
@@ -25,12 +27,58 @@ from pd_xray.server.colormaps import COLORMAPS
 from pd_xray.server.references import average_files, reference_files
 from pd_xray.server.render import ImageFormat, encode, frame_stats, halve, histogram, level_count, to_uint8
 from pd_xray.storage import Storage
+from pd_xray.tomo import Output, TomoLayout, TomoSeries, flat_field_correct, open_tomo_series, sinogram
 
 _KEEP_PIPELINES = 32  # registered preview pipelines kept; reference frames are shared through the cache
 
 
 class NotFoundError(PdXrayError):
     """Raised for an unknown dataset or job id, or a tile outside the frame."""
+
+
+ROW = "row"
+
+
+class SinogramView(Dataset):
+    """The sinograms of a tomography series for display: frame (time, row) is detector row `row` of every
+    projection of that tomogram, (angle, x). Read when indexed, one row per projection.
+
+    The viewer needs the image axes named ("y", "x"), so axes are (time, row, y, x) with y = angle; `metadata`
+    says so ("image_axes"). With `flat`, sinograms are flat/dark-corrected (float32).
+    """
+
+    def __init__(
+        self,
+        series: TomoSeries,
+        dark: NDArray[Any] | None = None,
+        flat: NDArray[Any] | None = None,
+        output: Output = "transmission",
+    ) -> None:
+        self.series, self._dark, self._flat, self._output = series, dark, flat, output
+        steps, angles, height, width = series.shape
+        dtype = np.dtype(np.float32) if flat is not None else series.dtype
+        metadata = {**series.metadata, "image_axes": ["angle", "x"]}
+        super().__init__((steps, height, angles, width), dtype, (TIME, ROW, Y, X), metadata)
+        self.warnings = list(series.warnings)
+
+    def _sinogram(self, time: int, row: int) -> NDArray[Any]:
+        return sinogram(self.series, row, time=time, dark=self._dark, flat=self._flat, output=self._output)
+
+    def __getitem__(self, key: Any) -> NDArray[Any]:
+        key = key if isinstance(key, tuple) else (key,)
+        if Ellipsis in key:
+            at = key.index(Ellipsis)
+            key = key[:at] + (slice(None),) * (self.ndim - len(key) + 1) + key[at + 1 :]
+        key = key + (slice(None),) * (self.ndim - len(key))
+        selected = [split_key(k, n)[0] for k, n in zip(key[:2], self.shape[:2], strict=True)]
+        indices = [[s] if isinstance(s, int) else list(s) for s in selected]
+        kept = [len(i) for s, i in zip(selected, indices, strict=True) if not isinstance(s, int)]
+        frames = [self._sinogram(t, r) for t, r in itertools.product(*indices)]
+        stacked = np.stack(frames) if frames else np.empty((0, *self.shape[2:]), self.dtype)
+        return np.asarray(stacked.reshape(*kept, *self.shape[2:])[(slice(None),) * len(kept) + key[2:]])
+
+    def close(self) -> None:
+        """Does nothing: the series belongs to its own open dataset."""
 
 
 def jsonable(value: Any) -> Any:
@@ -98,6 +146,8 @@ class DatasetStore:
         self._open: dict[str, OpenDataset] = {}
         # Pipelines registered for previews: id -> (dataset id, resolved pipeline), most recent last.
         self._pipelines: OrderedDict[str, tuple[str, Pipeline]] = OrderedDict()
+        # Corrected tomography views: id -> (raw dataset id, dark, flat, output), for their sinograms.
+        self._corrections: dict[str, tuple[str, NDArray[Any] | None, NDArray[Any], Output]] = {}
         self._lock = threading.Lock()
 
     def open(
@@ -139,7 +189,130 @@ class DatasetStore:
         if connection is not None:
             options["connection"] = connection
         folder = path if is_dir else path.parent
-        entry = OpenDataset(uuid.uuid4().hex[:12], path, opened, options, folder, storage)
+        return self._add(OpenDataset(uuid.uuid4().hex[:12], path, opened, options, folder, storage))
+
+    def open_tomo(
+        self,
+        files: Sequence[Path],
+        layout: TomoLayout | None = None,
+        storage: Storage | None = None,
+        connection: str | None = None,
+        check: Callable[[Path, TomoLayout | None], None] | None = None,
+        structure: dict[str, Any] | None = None,
+    ) -> OpenDataset:
+        """Open tomography scans (one HDF5 file per time step) as one (time, angle, y, x) dataset. Files after the
+        first are opened when first read.
+
+        Args:
+            files: Resolved files in time order, or paths on `storage` starting with "/".
+            layout: Where the scan parts are in each file; detected in the first file when None.
+            storage: Read from this connection's storage instead of the disk.
+            connection: The connection's id, recorded in `options`.
+            structure: `open_tomo_series` keywords: projections_per_tomogram, n_tomograms, tomograms, counts.
+            check: Called with each file and the layout (None: still to be detected) before the file is first
+                opened; raises to refuse it (the server tries files in a separate process first).
+
+        Raises:
+            TomoLayoutError: If no layout is given and none is detected.
+        """
+        series: TomoSeries | None = None
+
+        def check_file(file: Path) -> None:
+            if check is not None:
+                check(file, series.layout if series is not None else layout)
+
+        series = open_tomo_series(files, layout, storage, check=check_file, **(structure or {}))
+        options: dict[str, Any] = {
+            "tomo": {
+                "files": [str(f) for f in files],
+                "layout": asdict(series.layout),
+                "projections_per_tomogram": series.projections_per_tomogram,
+                "n_tomograms": series.n_tomograms,
+                "tomograms": series.tomograms,
+                "counts": series.counts,
+            }
+        }
+        if connection is not None:
+            options["connection"] = connection
+        folder = files[0].parent
+        path = files[0] if len(files) == 1 else folder  # what the UI shows as the dataset's name
+        return self._add(OpenDataset(uuid.uuid4().hex[:12], path, series, options, folder, storage))
+
+    def tomo_scan(self, entry: OpenDataset, index: int) -> dict[str, Any]:
+        """JSON description of time step `index` of a tomography dataset: its tomogram, the files and projections it
+        is read from, angles, and the darks/flats and single values of its first file (opened if needed)."""
+        series = entry.dataset
+        if not isinstance(series, TomoSeries):
+            raise PdXrayError(f"'{entry.path.name}' was not opened as a tomography scan.")
+        if not 0 <= index < len(series.tomograms):
+            raise PdXrayError(f"Time step {index} is out of range for {len(series.tomograms)} tomograms.")
+        parts = series.parts(index)
+        angles, unit = series.angles(index)
+        with series.scan(parts[0].file) as scan:
+            return {
+                "tomogram": series.tomograms[index],
+                "n_tomograms": series.n_tomograms,
+                "file": str(scan.path),
+                "name": scan.path.name,
+                "parts": [
+                    {
+                        "file": series.files[p.file].name,
+                        "start": p.start,
+                        "stop": p.stop,
+                        "count": series.counts[p.file],
+                    }
+                    for p in parts
+                ],
+                "layout": asdict(series.layout),
+                "projections": series.projections_per_tomogram,
+                "darks": 0 if scan.darks is None else scan.darks.shape[0],
+                "flats": 0 if scan.flats is None else scan.flats.shape[0],
+                "angles": None if angles is None else jsonable(angles),
+                "angles_unit": unit,
+                "scalars": {name: {"value": jsonable(v), "unit": u} for name, (v, u) in scan.scalars.items()},
+                "warnings": [*series.warnings, *scan.warnings],
+            }
+
+    def tomo_corrected(
+        self,
+        entry: OpenDataset,
+        dark: NDArray[Any] | None,
+        flat: NDArray[Any],
+        output: Output,
+        settings: dict[str, Any],
+    ) -> OpenDataset:
+        """A flat/dark-corrected view of a tomography dataset, as a new open dataset (float32, same axes). Frames are
+        corrected when read; the raw dataset is unchanged. `settings` (files, output) are kept in its options."""
+        if not isinstance(entry.dataset, TomoSeries):
+            raise PdXrayError(f"'{entry.path.name}' was not opened as a tomography scan.")
+        corrected = map_frames(entry.dataset, lambda frame: flat_field_correct(frame, dark, flat, output))
+        options = {**entry.options, "tomo_correction": {**settings, "source": entry.id}}
+        added = self._add(
+            OpenDataset(uuid.uuid4().hex[:12], entry.path, corrected, options, entry.folder, entry.storage)
+        )
+        with self._lock:
+            self._corrections[added.id] = (entry.id, dark, flat, output)
+        return added
+
+    def tomo_sinograms(self, entry: OpenDataset) -> OpenDataset:
+        """The sinograms of a tomography dataset (raw, or a corrected view from `tomo_corrected`), as a new open
+        dataset with frame axes (time, row); see `SinogramView`. Nothing is read until a frame is shown."""
+        with self._lock:
+            correction = self._corrections.get(entry.id)
+        if correction is not None:
+            raw_id, dark, flat, output = correction
+            series = self.get(raw_id).dataset
+            if not isinstance(series, TomoSeries):
+                raise PdXrayError(f"'{entry.path.name}' is not a tomography scan.")
+            view = SinogramView(series, dark, flat, output)
+        elif isinstance(entry.dataset, TomoSeries):
+            view = SinogramView(entry.dataset)
+        else:
+            raise PdXrayError(f"'{entry.path.name}' was not opened as a tomography scan.")
+        options = {**entry.options, "tomo_sinograms": {"source": entry.id}}
+        return self._add(OpenDataset(uuid.uuid4().hex[:12], entry.path, view, options, entry.folder, entry.storage))
+
+    def _add(self, entry: OpenDataset) -> OpenDataset:
         with self._lock:
             self._open[entry.id] = entry
         return entry
@@ -168,6 +341,7 @@ class DatasetStore:
         """
         with self._lock:
             entry = self._open.pop(dataset_id, None)
+            self._corrections.pop(dataset_id, None)
         if entry is None:
             raise NotFoundError(f"No open dataset with id '{dataset_id}'.")
         self.cache.discard(lambda key: isinstance(key, tuple) and key[1] == dataset_id)

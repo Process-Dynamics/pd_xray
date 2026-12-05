@@ -46,7 +46,19 @@ for info in inspect_hdf5("scan.h5"):          # lists datasets without reading p
     print(info.name, info.shape, info.dtype, info.chunks, info.compression, info.is_image, info.warnings)
 
 ds = open_dataset("scan.h5", dataset="entry/data/data")
+
+from pd_xray.io.hdf5 import hdf5_tree
+
+for node in hdf5_tree("scan.h5"):             # everything: groups, datasets, links, attributes
+    print(node.name, node.kind, node.shape, node.dtype, node.attrs, node.value, node.warnings)
 ```
+
+- `hdf5_tree` reads the values of small datasets (≤ 1000 elements; `node.value`) and the first 20 values of longer 1D
+  ones (`node.preview`). Large datasets are only described. Links are listed, not followed. Unreadable entries get
+  kind `"error"` instead of failing.
+- Virtual datasets (data in other files) show `stored_bytes=0`. HDF5 reads missing source files as the fill value
+  without an error: check with `missing_virtual_sources(h5_dataset, file_path)` (source names, resolved next to the
+  file; `pd_xray.tomo` does this for scans).
 
 - `dataset=` can be left out when the file has exactly one image dataset; otherwise `DatasetSelectionError` lists
   the candidates.
@@ -99,6 +111,11 @@ with open_vtk_series("VTKS_EQX_FRAC1") as series:           # *.vtk in natural o
 - A series needs every file on the same grid. Without times in all titles the first axis is `frame`.
 - ASCII files, other dataset types, several fields and truncated files are refused with a clear error.
 - ~1 GB/s to uncompressed HDF5 (700³ float32 in 1.1 s; 7 × 700³ in 10 s).
+
+## Tomography scans
+
+Raw tomography scans in HDF5 (layouts, tomograms across files, angles) are in `pd_xray.tomo`: see
+[tomo.md](tomo.md).
 
 ## Iterating frame by frame
 

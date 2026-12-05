@@ -1,11 +1,29 @@
 # Web app
 
-Start it with `pd-xray serve --root /path/to/data` (see [Installation](installation.md) for all options). The page
-has three columns: the file browser (left), the viewer (middle) and the panels (right), with a status bar at the
-bottom.
+Start it with `pd-xray serve --root /path/to/data` (see [Installation](installation.md) for all options).
+
+## Pages
+
+- **Entrance** (`/`): a card per page, and the server's `--root` folders.
+- **Radiography** (`/radiography`): everything below. Three columns: the file browser (left), the viewer (middle)
+  and the panels (right).
+- **Tomography** (`/tomography`): raw scans, one HDF5 file per time step. See [Tomography](#tomography) below.
+- **File contents** (`/contents`; old `/hdf5` links redirect): click a file (local or on a connection) to see what is
+  inside it. Nothing is visualised.
+  - **HDF5**: groups, datasets (shape, type, chunks, compression, size in the file), links, every attribute, the
+    values of small datasets (distinct values or range) and the first values of long 1D ones; large datasets aren't
+    read. Filter by name, attribute or value; ⚠ marks problems (broken links, unreadable data, wrong frame counts).
+  - **JSON**: collapsible tree (long lists of plain values start closed, with a preview and range), filter by key or
+    value, Expand/Collapse all, or **Formatted text**. Invalid JSON is shown as text with the parse error.
+  - **Text** (`.txt`, `.log`, `.csv`) and **Markdown** (`.md`, shown as plain text): Wrap toggle; **Find lines** lists matching lines
+    with their numbers.
+  - Text files over 5 MB show their first 5 MB (said in the header).
+- The top bar switches pages; the status bar (bottom) and its jobs are shared by all pages. Page addresses can be
+  bookmarked. Leaving Radiography closes its dataset and forgets its steps (save them first with Save…).
 
 ## File browser (left)
 
+- Drag its right edge to make it wider (double-click the edge to reset). The width is remembered in this browser.
 - The top level lists the `--root` folders, your NAS/S3 connections (🔌) and "+ Add connection".
 - Click a folder to enter it, ↑ to go up. "Filter" narrows the list as you type (big folders show the first 2000
   entries; the filter finds the rest).
@@ -147,3 +165,45 @@ NAS → S3, within one NAS, … Copies between two connections stream through th
 - What is loading right now, with seconds elapsed.
 - Background jobs with progress, time left and × to cancel.
 - The last error (× to dismiss).
+
+**Damaged or unusual HDF5 files** can crash the HDF5 library itself. The server first reads each HDF5 file in a separate
+process (listing, inspecting, layout detection, and a test open that reads the first frame; for Tomography, each
+time-step file before it is first opened). A crash there shows "crashed the HDF5 library" in the status bar and the
+server keeps running; its terminal shows where it crashed. Frames read later run in the server itself.
+
+## Tomography
+
+- **Open**: tick the HDF5 projection files (Shift-click ticks a range; "All"/"None") and press Open, or click one
+  file. Files are used in natural name order (`…_prj2` before `…_prj10`). The projections of all files, in that
+  order, form one sequence, cut into tomograms (time steps) of P projections; a tomogram can continue into the next
+  file. After the server counts the projections in each file (structure only), a dialog asks for **projections per
+  tomogram**, **number of tomograms** (default: all that fit; leftover projections are not used) and **which to
+  open** (`all`, or e.g. `0, 5, 10-20, 74`). The last choice is kept for the next open. Files are read only when a
+  tomogram shown needs them.
+- **Layout**: NXtomo and Data Exchange files are recognised. For any other layout a dialog asks which datasets hold
+  the projections, darks, flats and angles; the choice applies to every file opened with it.
+- **Sliders**: time (↑/↓) and angle (←/→); Shift: 10 steps. Contrast and histogram as on Radiography (no tone, no
+  "Dataset range": the whole series can be huge).
+- **Tomogram panel**: the tomogram's number, which files and projections it is read from, the current angle and the
+  angle range (with the unit stored), dark/flat counts, the layout and datasets used, and single values stored in its
+  first file (energy, pixel size, …).
+- **Angles from another file** (one angles file for the whole experiment): in the scan panel, **Another file…**, click
+  the HDF5 file in the browser (same place as the scans: local, or the same connection), choose its 1D dataset (✓ =
+  one value per projection of a tomogram, used for each, or of all files, cut per tomogram). Kept for the next files you open; **Clear**
+  goes back to the angles in the scan files. Angles whose count doesn't match the projections are not used (⚠).
+- **Flat/dark correction** (right panel, separate from Radiography's processing): **Choose…** next to Darks, tick
+  the dark files in the browser (any number, any folder on the same connection; or click one file) and press **Use as
+  darks**, then choose their 3D dataset (✓ = the projections' frame size). Same for Flats. All frames of all chosen
+  files are averaged into one dark D and one flat F (in a separate process per file, as a job; kept on the server, so
+  applying again is instant). **Output**: transmission T = (P − D) / (F − D) or absorption −ln T (T clipped at 1e−6;
+  pixels where F ≤ D are 0). **Apply** opens a corrected view; **Raw / Corrected** switches, each with its own
+  contrast. Raw data are never changed. The correction is applied again when other tomograms are opened. Not yet:
+  separate flats before/after (interpolation), phase retrieval.
+- **Projections / Sinogram** (above the viewer): on Projections a yellow line marks the sinogram row; drag it to
+  choose another row. Sinogram shows that row of every projection of the tomogram (angles top to bottom, x across),
+  with **time** and **row** sliders. It follows Raw/Corrected and shares that view's contrast. Each sinogram is read
+  when shown (one row per projection; ~0.1 s locally).
+- **Virtual datasets** (one small file per tomogram pointing at the `…_prj` files): the source files must be next to
+  it as the file says, on a disk or mounted folder; missing ones give an error naming them (not a silent 0).
+- Every time step must have the same number and size of projections as the first; a different one gives an error
+  when you go to it.

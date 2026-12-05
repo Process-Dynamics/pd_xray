@@ -55,6 +55,7 @@ export interface Hdf5Dataset {
   shape: number[];
   dtype: string;
   is_image: boolean;
+  attrs: Record<string, unknown>;
   warnings: string[];
 }
 
@@ -64,11 +65,77 @@ export interface Inspection {
   datasets: Hdf5Dataset[];
 }
 
-/** How a dataset is opened: HDF5 `dataset`, sequence `pattern`, and `connection` for a file on a NAS/S3. */
+/** How a dataset is opened: HDF5 `dataset`, sequence `pattern`, and `connection` for a file on a NAS/S3. `tomo`:
+ * tomograms from the projection sequence of several HDF5 files (POST /api/tomo). */
 export interface OpenOptions {
   dataset?: string;
   pattern?: string;
   connection?: string;
+  tomo?: { files: string[]; layout: TomoLayout } & TomoStructure;
+  /** A flat/dark-corrected view of the tomography dataset `source`. */
+  tomo_correction?: TomoCorrection & { source: string };
+  /** The sinograms of the tomography dataset `source` (frame axes time, row; image angle × x). */
+  tomo_sinograms?: { source: string };
+}
+
+/** Dark or flat frames for tomography: every frame of the 3D `dataset` in each file (on the scans' connection). */
+export interface TomoReference {
+  files: string[];
+  dataset: string;
+}
+
+/** Tomography flat/dark correction: T = (P - D) / (F - D), or -ln T ("absorption"). */
+export interface TomoCorrection {
+  darks: TomoReference | null;
+  flats: TomoReference;
+  output: "transmission" | "absorption";
+}
+
+/** How the files' projection sequence (in file order) is cut into tomograms, and which are opened. */
+export interface TomoStructure {
+  projections_per_tomogram: number;
+  n_tomograms: number;
+  tomograms: number[];
+  counts: number[]; // projections in each file
+}
+
+/** POST /api/tomo/count: the layout used, projections per file, projection frame shape and dtype. */
+export interface TomoCount {
+  layout: TomoLayout;
+  counts: number[];
+  frame_shape: number[];
+  dtype: string;
+}
+
+/** Where a tomography scan's parts are inside its HDF5 files (dataset paths). `kind`: "nxtomo", "data_exchange" or
+ * "custom". */
+export interface TomoLayout {
+  data: string;
+  image_key?: string | null;
+  darks?: string | null;
+  flats?: string | null;
+  angles?: string | null;
+  kind?: string;
+  /** Angles read from this HDF5 file instead (same place as the scans), e.g. one for all time steps. */
+  angles_file?: string | null;
+}
+
+/** One time step: its tomogram, the files it is read from (`parts`: projections start…stop-1 of each), angles (one
+ * per projection, or null), and the darks/flats and single values of its first file. */
+export interface TomoScan {
+  tomogram: number;
+  n_tomograms: number;
+  parts: { file: string; start: number; stop: number; count: number }[];
+  file: string;
+  name: string;
+  layout: TomoLayout;
+  projections: number;
+  darks: number;
+  flats: number;
+  angles: number[] | null;
+  angles_unit: string | null;
+  scalars: Record<string, { value: unknown; unit: string | null }>;
+  warnings: string[];
 }
 
 export interface DatasetInfo {
@@ -243,6 +310,35 @@ async function request<T>(method: string, url: string, body?: unknown, signal?: 
   return response.status === 204 ? (undefined as T) : ((await response.json()) as T);
 }
 
+/** One entry of an HDF5 file (see `pd_xray.io.hdf5.HDF5Node`). Paths start with "/". */
+export interface Hdf5Node {
+  name: string;
+  kind: "group" | "dataset" | "soft_link" | "external_link" | "datatype" | "error";
+  attrs: Record<string, unknown>;
+  shape: number[] | null;
+  dtype: string | null;
+  chunks: number[] | null;
+  compression: string | null;
+  stored_bytes: number | null;
+  value: unknown; // whole value of a small dataset, else null
+  preview: unknown[] | null; // first values of a larger 1D dataset
+  target: string | null; // link target, or the first path of an object listed before
+  warnings: string[];
+}
+
+/** A text file for the File contents page: at most `limit` bytes of it (`truncated` if it is larger). */
+export interface TextFile {
+  path: string;
+  text: string;
+  truncated: boolean;
+  limit: number;
+}
+
+export interface Hdf5Tree {
+  path: string;
+  nodes: Hdf5Node[];
+}
+
 const query = (params: Record<string, string | number>) =>
   new URLSearchParams(Object.entries(params).map(([k, v]) => [k, String(v)]));
 
@@ -259,6 +355,30 @@ export const api = {
     request<Inspection>("GET", `/api/inspect?${query({ path, ...(connection ? { connection } : {}) })}`),
   open: (path: string, options: OpenOptions = {}) =>
     request<DatasetInfo>("POST", "/api/datasets", { path, ...options }),
+  /** Everything in an HDF5 file: groups, datasets, links, attributes and the values of small datasets. */
+  hdf5Tree: (path: string, connection?: string) =>
+    request<Hdf5Tree>("GET", `/api/hdf5/tree?${query({ path, ...(connection ? { connection } : {}) })}`),
+  /** A text file (txt, log, CSV, JSON, Markdown) as text, up to the server's size limit. */
+  text: (path: string, connection?: string) =>
+    request<TextFile>("GET", `/api/text?${query({ path, ...(connection ? { connection } : {}) })}`),
+  /** The tomography layout detected in an HDF5 file, or null (then the user picks the datasets). */
+  tomoLayout: (path: string, connection?: string) =>
+    request<{ layout: TomoLayout | null }>(
+      "GET",
+      `/api/tomo/layout?${query({ path, ...(connection ? { connection } : {}) })}`,
+    ),
+  /** Tomograms from the files' projection sequence as one (time, angle, y, x) dataset; layout null: detected. */
+  openTomo: (files: string[], connection?: string, layout?: TomoLayout | null, structure?: Partial<TomoStructure>) =>
+    request<DatasetInfo>("POST", "/api/tomo", { files, connection, layout, ...structure }),
+  /** Projections in each file (structure only), the layout used and the frame shape. */
+  tomoCount: (files: string[], connection?: string, layout?: TomoLayout | null) =>
+    request<TomoCount>("POST", "/api/tomo/count", { files, connection, layout }),
+  /** Job: average the darks and flats, then open a corrected view; the job's result is that dataset. */
+  tomoCorrection: (id: string, correction: TomoCorrection) =>
+    request<Job>("POST", `/api/datasets/${id}/tomo/correction`, correction),
+  /** Open the sinograms of a tomography dataset (raw or corrected) as a new dataset: frame (time, row). */
+  tomoSinograms: (id: string) => request<DatasetInfo>("POST", `/api/datasets/${id}/tomo/sinograms`),
+  tomoScan: (id: string, timeStep: number) => request<TomoScan>("GET", `/api/datasets/${id}/tomo/${timeStep}`),
   dataset: (id: string) => request<DatasetInfo>("GET", `/api/datasets/${id}`),
   close: (id: string) => request<void>("DELETE", `/api/datasets/${id}`),
   stats: (id: string, frame: number[], pipeline?: string) =>

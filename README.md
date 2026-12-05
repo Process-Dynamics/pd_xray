@@ -24,6 +24,9 @@ pd-xray serve --root /path/to/your/data  # opens http://127.0.0.1:8000 in your b
 Next time, only the last two lines. Stop the server with Ctrl-C. To update to a new release:
 [installation](docs/installation.md#updating).
 
+The entrance page has two cards: **Radiography** (the steps below) and **Tomography** (raw HDF5 projections cut into tomograms, flat/dark correction; see the [guide](docs/web_app.md#tomography)). The
+top bar switches between them.
+
 1. **Open data**: the left panel lists the folders you gave with `--root`. Click a file. For an HDF5 file with several
    datasets, pick one. A folder of numbered single images (`scan_0001.tif`, …) shows as one `▦` entry.
 2. **Scrub frames**: drag the slider or use ← / → (Shift: 10 frames, Home/End: first/last). Scroll to zoom, drag to
@@ -44,13 +47,14 @@ More: [web app guide](docs/web_app.md), and running it
 
 ## 2. Python packages
 
-Five packages share the `pd_xray` namespace. Install only what you need; each pulls in `pd-xray-core` and its own
+Six packages share the `pd_xray` namespace. Install only what you need; each pulls in `pd-xray-core` and its own
 dependencies from PyPI.
 
 | Package | Import | For | Extras |
 |---|---|---|---|
 | `pd-xray-io` | `pd_xray.io` | Reading HDF5/TIFF/PNG/JPG lazily, writing, converting | `[hdf5]`, `[tiff]`, `[png]`, `[all]` |
 | `pd-xray-processing` | `pd_xray.processing` | Operations and pipelines on NumPy frames | |
+| `pd-xray-tomo` | `pd_xray.tomo` | Tomography: raw HDF5 scans, tomograms over files, darks/flats, correction | |
 | `pd-xray-storage` | `pd_xray.storage` | Local, NAS (SFTP) and S3 storage, copying | `[sftp]`, `[s3]`, `[all]` |
 | `pd-xray-core` | `pd_xray.core` | Axis names, progress, cancelling, errors | |
 | `pd-xray-server` | `pd_xray.server` | The web app (`pd-xray serve`) | |
@@ -79,7 +83,7 @@ pipeline.save("recipe.yaml")                           # also loads in the web a
 convert(map_frames(ds, pipeline, workers=8), "out/processed.tif", progress=print)   # the whole dataset
 ```
 
-Guides: [`pd_xray.io`](docs/io.md), [`pd_xray.processing`](docs/processing.md), [`pd_xray.storage`](docs/storage.md),
+Guides: [`pd_xray.io`](docs/io.md), [`pd_xray.processing`](docs/processing.md), [`pd_xray.tomo`](docs/tomo.md), [`pd_xray.storage`](docs/storage.md),
 [`pd_xray.core`](docs/core.md). Installing from a clone: [installation](docs/installation.md).
 
 ## More

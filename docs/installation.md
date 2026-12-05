@@ -13,7 +13,11 @@ pd-xray serve --root /path/to/data
 ```
 
 `environment.yml` pins every dependency to an exact version (NumPy 1.26.4, matching the lab's Jetson) and installs
-all five packages from the `packages/` folder. The web UI is already built; Node isn't needed.
+all six packages from the `packages/` folder. The web UI is already built; Node isn't needed.
+
+Reconstruction (`pd_xray.tomo`, CIL + ASTRA) is not on PyPI and not in `environment.yml`. Add it with
+`conda install -c conda-forge -c ccpi cil=26.0.0 astra-toolbox=2.5.0 matplotlib-base` (x86 with an NVIDIA GPU;
+`environment-dev.yml` includes it). See [tomo.md](tomo.md#8-reconstruction-cil-gpu).
 
 `pip check` reports "imagecodecs 2026.8.16 has requirement numpy>=2.1": harmless. conda-forge builds it to run on
 NumPy 1.26 (compressed TIFFs read fine), and no release that allows NumPy 1.x fits with hdf5plugin 7.1.0.
@@ -21,7 +25,7 @@ NumPy 1.26 (compressed TIFFs read fine), and no release that allows NumPy 1.x fi
 Check the installation:
 
 ```bash
-python -c "import pd_xray.core, pd_xray.io, pd_xray.processing, pd_xray.storage, pd_xray.server; print('ok')"
+python -c "import pd_xray.core, pd_xray.io, pd_xray.processing, pd_xray.tomo, pd_xray.storage, pd_xray.server; print('ok')"
 pd-xray serve --help
 ```
 
@@ -35,7 +39,7 @@ cd pd_xray
 git pull
 conda env update -f environment.yml --prune
 pip install --force-reinstall --no-deps ./packages/pd-xray-core "./packages/pd-xray-storage[all]" \
-    "./packages/pd-xray-io[all]" ./packages/pd-xray-processing ./packages/pd-xray-server
+    "./packages/pd-xray-io[all]" ./packages/pd-xray-processing ./packages/pd-xray-tomo ./packages/pd-xray-server
 ```
 
 The last line is needed because `environment.yml` installs copies of the packages: `git pull` alone doesn't update
@@ -43,7 +47,7 @@ them.
 
 ## From a release (other projects)
 
-Each GitHub release has the five packages as wheels. The packages aren't on PyPI, so point pip at the release's
+Each GitHub release has the six packages as wheels. The packages aren't on PyPI, so point pip at the release's
 files with `--find-links`; their dependencies (NumPy, h5py, …) come from PyPI as usual:
 
 ```bash
@@ -64,6 +68,7 @@ Without a release, install from a clone (core first, because the others depend o
 ```bash
 pip install ./packages/pd-xray-core "./packages/pd-xray-io[hdf5,tiff]"     # e.g. read HDF5 and TIFF only
 pip install ./packages/pd-xray-processing
+pip install ./packages/pd-xray-tomo                                 # tomography (pulls io[hdf5])
 pip install "./packages/pd-xray-storage[sftp]"                            # NAS access
 ```
 
@@ -83,7 +88,7 @@ pip install numpy==1.26.4 h5py==3.16.0 hdf5plugin==7.1.0 tifffile==2025.5.10 pil
     scikit-image==0.25.2 pyyaml==6.0.3 asyncssh==2.24.0 boto3==1.43.114 fastapi==0.142.2 uvicorn==0.54.0 \
     websockets==16.1.1
 pip install ./packages/pd-xray-core "./packages/pd-xray-storage[all]" "./packages/pd-xray-io[all]" \
-    ./packages/pd-xray-processing ./packages/pd-xray-server
+    ./packages/pd-xray-processing ./packages/pd-xray-tomo ./packages/pd-xray-server
 ```
 
 Without a clone, replace the last line with `pip install --find-links $REL pd-xray-server` (see above).

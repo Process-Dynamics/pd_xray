@@ -1,6 +1,7 @@
 """Command line: `pd-xray serve`."""
 
 import argparse
+import faulthandler
 import logging
 import threading
 import webbrowser
@@ -37,6 +38,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     settings = Settings(
         roots=tuple(args.root or [Path.cwd()]), cache_bytes=int(args.cache_gb * 1024**3), job_workers=args.workers
     )
+    faulthandler.enable()  # a crash in a C library (HDF5, filters) prints where it happened
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
     url = f"http://{'localhost' if args.host in ('0.0.0.0', '::') else args.host}:{args.port}/"
     logging.getLogger(__name__).info("Serving %s at %s", ", ".join(map(str, settings.roots)), url)

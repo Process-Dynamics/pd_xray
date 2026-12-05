@@ -156,3 +156,8 @@ from pd_xray.processing import tone_map
 x = np.clip((frame - 1000) / (3000 - 1000), 0, 1)
 y = tone_map(x, exposure=0.5, contrast=20, curve=[[0, 0], [0.5, 0.6], [1, 1]])
 ```
+
+## Tomography
+
+Tomography flat/dark correction is in `pd_xray.tomo` (separate from these radiography operations): see
+[tomo.md](tomo.md).

@@ -25,13 +25,14 @@ interface Props {
   rangeJob: Job | null;
   /** The frame on screen, for the histogram. */
   histogramSource: { datasetId: string; frame: number[]; pipeline?: string } | null;
-  /** The tone sliders (from the `tone` operation's parameters). */
+  /** The tone sliders (from the `tone` operation's parameters); none: no tone section. */
   toneParams: OperationParam[];
   onDisplay: (display: Display) => void;
   /** Turn the display tone into a pipeline step (between the current Min and Max). */
-  onToneStep: () => void;
+  onToneStep?: () => void;
   onAutoContrast: (mode: "auto" | "full") => void;
-  onDatasetRange: () => void;
+  /** Start the "Dataset range" job; without it, no such button (e.g. for very large series). */
+  onDatasetRange?: () => void;
 }
 
 /** Number field that commits on Enter or when leaving the field, so typing doesn't reload frames per keystroke. */
@@ -137,13 +138,15 @@ export function DisplayPanel(props: Props) {
           <button onClick={() => props.onAutoContrast("full")} title="Min and max of the frame on screen">
             Frame range
           </button>
-          <button
-            onClick={props.onDatasetRange}
-            disabled={rangeRunning || props.processed}
-            title="Min and max over every frame of the original data (reads the whole dataset as a background job)"
-          >
-            {rangeRunning ? "Scanning…" : "Dataset range"}
-          </button>
+          {props.onDatasetRange && (
+            <button
+              onClick={props.onDatasetRange}
+              disabled={rangeRunning || props.processed}
+              title="Min and max over every frame of the original data (reads the whole dataset as a background job)"
+            >
+              {rangeRunning ? "Scanning…" : "Dataset range"}
+            </button>
+          )}
         </div>
         <div className="field-grid">
           <span>Colours</span>
@@ -170,41 +173,45 @@ export function DisplayPanel(props: Props) {
         </div>
       </section>
 
-      <section>
-        <h3>Tone (display)</h3>
-        <div className="tone-grid">
-          {props.toneParams
-            .filter((p) => p.kind === "float")
-            .map((param) => (
-              <ToneSlider
-                key={param.name}
-                param={param}
-                value={tone[param.name as Exclude<keyof Tone, "curve">]}
-                onDraft={(value) => draft({ [param.name]: value })}
-                onCommit={commit}
-              />
-            ))}
-        </div>
-        <div className="button-row">
-          <button
-            disabled={isDefaultTone(tone)}
-            onClick={() => {
-              draft(DEFAULT_TONE);
-              commit();
-            }}
-            title="Every slider to 0 and a straight curve"
-          >
-            Reset
-          </button>
-          <button
-            disabled={isDefaultTone(display.tone)}
-            onClick={props.onToneStep}
-            title="Add these settings as a Tone step (black/white = Min/Max), so a pipeline run applies them to the data"
-          >
-            Add as step
-          </button>
-        </div>
-      </section>
+      {props.toneParams.length > 0 && (
+        <section>
+          <h3>Tone (display)</h3>
+          <div className="tone-grid">
+            {props.toneParams
+              .filter((p) => p.kind === "float")
+              .map((param) => (
+                <ToneSlider
+                  key={param.name}
+                  param={param}
+                  value={tone[param.name as Exclude<keyof Tone, "curve">]}
+                  onDraft={(value) => draft({ [param.name]: value })}
+                  onCommit={commit}
+                />
+              ))}
+          </div>
+          <div className="button-row">
+            <button
+              disabled={isDefaultTone(tone)}
+              onClick={() => {
+                draft(DEFAULT_TONE);
+                commit();
+              }}
+              title="Every slider to 0 and a straight curve"
+            >
+              Reset
+            </button>
+            {props.onToneStep && (
+              <button
+                disabled={isDefaultTone(display.tone)}
+                onClick={props.onToneStep}
+                title="Add these settings as a Tone step (black/white = Min/Max), so a pipeline run applies them to the data"
+              >
+                Add as step
+              </button>
+            )}
+          </div>
+        </section>
+      )}
 
       {props.children}
 
