@@ -683,3 +683,55 @@ def test_tomography_sinograms(client: TestClient, root: Path) -> None:
     stats = client.get(f"/api/datasets/{sino_c['id']}/frames/0,1/stats").json()
     assert (stats["min"], stats["max"]) == (pytest.approx(0.5), pytest.approx(0.55))
     assert client.post(f"/api/datasets/{sino['id']}/tomo/sinograms").status_code == 400  # not a tomography scan
+
+
+def test_volume_planes_and_cutaway(client: TestClient, root: Path) -> None:
+    """Two reconstructed stores open as one series; planes read stored levels; 3D view; closing frees the series."""
+    from pd_xray.io.omezarr import OmeZarrWriter
+
+    z, y, x = np.meshgrid(np.arange(40), np.arange(600), np.arange(520), indexing="ij")
+    ramp = (z * 1000 + y + x / 1000).astype(np.float32) / 100_000  # value tells the voxel: z, y, x
+    for name, tomograms in (("a.zarr", [0, 2]), ("b.zarr", [1])):
+        shape = (len(tomograms), *ramp.shape)
+        with OmeZarrWriter(root / name, shape, 1.1, (0.0, 0.5), levels=2, attributes={"tomograms": tomograms}) as w:
+            for t, number in enumerate(tomograms):
+                w.write(t, ramp + number * 0.01)
+                w.finish(t, {"centre_offset_px": 1.5})
+
+    info = client.post("/api/volumes", json={"paths": [str(root / "b.zarr"), str(root / "a.zarr")]}).json()
+    assert info["tomograms"] == [0, 1, 2] and info["shape"] == [3, 40, 600, 520] and info["levels"] == 3
+    assert info["steps"][1]["store"].endswith("b.zarr") and info["steps"][1]["centre_offset_px"] == 1.5
+    planes = info["planes"]
+    assert [planes[p]["frame_shape"] for p in ("xy", "xz", "yz")] == [[3, 40], [3, 600], [3, 520]]
+    assert [(planes[p]["height"], planes[p]["width"]) for p in ("xy", "xz", "yz")] == [
+        (600, 520),
+        (40, 520),
+        (40, 600),
+    ]
+    assert planes["xz"]["metadata"]["image_axes"] == ["z", "x"]
+
+    def tile(plane: str, frame: str, level: int, column: int, row: int) -> np.ndarray:
+        url = f"/api/datasets/{planes[plane]['id']}/frames/{frame}/tiles/{level}/{column}_{row}.png"
+        return np.asarray(Image.open(io.BytesIO(client.get(url, params={"vmin": 0, "vmax": 0.5}).content)))
+
+    step = 0.5 / 65535
+    expected = (ramp[:, 300, 256:512] + 0.02) / 0.5 * 255  # xz plane at y = 300 of tomogram 2, columns of tile 1
+    np.testing.assert_allclose(tile("xz", "2,300", 0, 1, 0), np.round(expected), atol=1)
+    xy = tile("xy", "1,10", 1, 0, 0)  # level 1: stored level, z 10 -> 5 (mean of z 10, 11)
+    assert xy.shape == (256, 256)
+    level1 = ramp[10:12, :512, :512].reshape(2, 256, 2, 256, 2).mean(axis=(0, 2, 4)) + 0.01
+    np.testing.assert_allclose(xy, np.round(level1 / 0.5 * 255), atol=1 + step)
+    stats = client.get(f"/api/datasets/{planes['yz']['id']}/frames/0,7/stats").json()
+    assert 0 < stats["min"] < stats["max"] < 0.5
+
+    cut = client.get(f"/api/volumes/{info['id']}/cutaway.png", params={"time": 2, "vmin": 0, "vmax": 0.5, "size": 200})
+    image = np.asarray(Image.open(io.BytesIO(cut.content)))
+    assert cut.status_code == 200 and image.shape == (200, 200, 3) and (image < 255).any() and (image == 255).any()
+    bad = client.get(f"/api/volumes/{info['id']}/cutaway.png", params={"time": 3, "vmin": 0, "vmax": 0.5})
+    assert bad.status_code == 400 and "out of range" in bad.json()["detail"]
+
+    assert client.delete(f"/api/volumes/{info['id']}").status_code == 204
+    assert client.get(f"/api/volumes/{info['id']}").status_code == 404
+    assert client.get(f"/api/datasets/{planes['xy']['id']}").status_code == 404
+    clash = client.post("/api/volumes", json={"paths": [str(root / "a.zarr"), str(root / "a.zarr")]})
+    assert clash.status_code == 400 and "Tomogram 0 is in" in clash.json()["detail"]

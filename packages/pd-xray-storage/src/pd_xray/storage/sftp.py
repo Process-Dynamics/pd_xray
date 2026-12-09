@@ -193,6 +193,19 @@ class SFTPStorage(Storage):
         path = normalise_path(path)
         return self._entry(path, self._run(self._call(lambda sftp: sftp.stat(self._full(path)), path)))
 
+    def check(self) -> None:
+        try:
+            super().check()
+        except FileNotFoundError:
+            if not self.root:
+                raise
+            names = self._run(self._call(lambda sftp: sftp.listdir("/"), ""))
+            shown = ", ".join(sorted(n for n in names if n not in (".", ".."))[:20]) or "(none)"
+            raise FileNotFoundError(
+                f"The root folder {self.root!r} doesn't exist on {self.host}. Folders at '/': {shown}. "
+                "Synology shows its shared folders at '/' over SFTP: use root='/<share>', not '/volume1/<share>'."
+            ) from None
+
     def list(self, path: str = "") -> list[Entry]:
         path = normalise_path(path)
         full = self._full(path)
@@ -221,6 +234,22 @@ class SFTPStorage(Storage):
         async def operation(sftp: "asyncssh.SFTPClient") -> bytes:
             async with sftp.open(self._full(path), "rb", max_requests=_MAX_REQUESTS) as file:  # reads run in parallel
                 return cast(bytes, await file.read(size, offset))
+
+        return self._run(self._call(operation, path))
+
+    def free_space(self, path: str = "") -> int | None:
+        async def operation(sftp: "asyncssh.SFTPClient") -> int | None:
+            target = self._full(path)
+            while True:
+                try:
+                    attrs = await sftp.statvfs(target)
+                    return int(attrs.bavail * (attrs.frsize or attrs.bsize))
+                except self._asyncssh.SFTPNoSuchFile:
+                    if target in ("/", ""):
+                        return None
+                    target = posixpath.dirname(target.rstrip("/")) or "/"
+                except (self._asyncssh.SFTPOpUnsupported, self._asyncssh.SFTPError):
+                    return None  # the server has no statvfs extension
 
         return self._run(self._call(operation, path))
 

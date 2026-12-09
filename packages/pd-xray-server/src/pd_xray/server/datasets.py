@@ -1,5 +1,6 @@
 """Datasets opened by the UI, with cached frames, pyramid levels and rendered tiles."""
 
+import contextlib
 import hashlib
 import itertools
 import json
@@ -28,6 +29,8 @@ from pd_xray.server.references import average_files, reference_files
 from pd_xray.server.render import ImageFormat, encode, frame_stats, halve, histogram, level_count, to_uint8
 from pd_xray.storage import Storage
 from pd_xray.tomo import Output, TomoLayout, TomoSeries, flat_field_correct, open_tomo_series, sinogram
+from pd_xray.tomo.previews import render_cutaway
+from pd_xray.tomo.volumes import VolumeSeries, open_volume_series
 
 _KEEP_PIPELINES = 32  # registered preview pipelines kept; reference frames are shared through the cache
 
@@ -79,6 +82,63 @@ class SinogramView(Dataset):
 
     def close(self) -> None:
         """Does nothing: the series belongs to its own open dataset."""
+
+
+SLICE = "slice"
+PLANES: dict[str, tuple[str, tuple[str, str]]] = {
+    "xy": ("z", ("y", "x")),
+    "xz": ("y", ("z", "x")),
+    "yz": ("x", ("z", "y")),
+}
+"""Plane -> (volume axis across it, moved by the slice slider; volume axes shown as image rows, columns)."""
+CUTAWAY_EDGE = 320  # the 3D view uses the first stored level whose longest edge is at most this (else the smallest)
+CUTAWAY_MAX_EDGE = 640  # ... and refuses a larger one (seconds per image grow with edge³)
+
+
+class VolumePlane(Dataset):
+    """One orientation of a reconstructed series for display: frame (time, slice) is the slice at `slice` along the
+    axis across the plane, image (rows, columns) = `metadata["image_axes"]` of the volume (xy: y, x; xz: z, x;
+    yz: z, y). Values float32 (1/pixel).
+
+    The viewer needs the image axes named ("y", "x"), so axes are (time, slice, y, x); `metadata` says what they are.
+    Stored resolution levels are read directly (`read_region`), so a coarse view reads few chunks.
+    """
+
+    def __init__(self, series: VolumeSeries, plane: str) -> None:
+        self.series, self.plane = series, plane
+        across, image = PLANES[plane]
+        sizes = dict(zip("zyx", series.shape[1:], strict=True))
+        metadata = {
+            "plane": plane,
+            "slice_axis": across,
+            "image_axes": list(image),
+            "tomograms": series.tomograms,
+            "voxel_size_um": series.voxel_size_um,
+        }
+        shape = (series.shape[0], sizes[across], sizes[image[0]], sizes[image[1]])
+        super().__init__(shape, np.dtype(np.float32), (TIME, SLICE, Y, X), metadata)
+        self.native_levels = series.levels
+
+    def read_region(self, index: tuple[int, ...], level: int, rows: Any, columns: Any) -> NDArray[np.float32]:
+        """Rows and columns (ints or slices, in level coordinates) of frame (time, slice) at a stored level."""
+        t, position = index
+        across, (row_axis, column_axis) = PLANES[self.plane]
+        size = dict(zip("zyx", self.series.level_shape(level), strict=True))
+        where = {across: min(position >> level, size[across] - 1), row_axis: rows, column_axis: columns}
+        return self.series.read(t, level, where["z"], where["y"], where["x"])
+
+    def __getitem__(self, key: Any) -> NDArray[Any]:
+        key = key if isinstance(key, tuple) else (key,)
+        if not 2 <= len(key) <= 4 or not all(isinstance(k, (int, np.integer)) for k in key[:2]):
+            raise IndexError("Index a volume plane with (time, slice[, rows, columns]).")
+        t, position = (int(k) + n if k < 0 else int(k) for k, n in zip(key[:2], self.shape[:2], strict=True))
+        if not (0 <= t < self.shape[0] and 0 <= position < self.shape[1]):
+            raise IndexError(f"Frame {key[:2]} is out of range for {self.shape[:2]}.")
+        rows, columns = (*key[2:], slice(None), slice(None))[:2]
+        return self.read_region((t, position), 0, rows, columns)
+
+    def close(self) -> None:
+        """Does nothing: the series belongs to its volume (closed with its last plane)."""
 
 
 def jsonable(value: Any) -> Any:
@@ -148,6 +208,8 @@ class DatasetStore:
         self._pipelines: OrderedDict[str, tuple[str, Pipeline]] = OrderedDict()
         # Corrected tomography views: id -> (raw dataset id, dark, flat, output), for their sinograms.
         self._corrections: dict[str, tuple[str, NDArray[Any] | None, NDArray[Any], Output]] = {}
+        # Reconstructed series: volume id -> (series, plane -> open dataset id).
+        self._volumes: dict[str, tuple[VolumeSeries, dict[str, str]]] = {}
         self._lock = threading.Lock()
 
     def open(
@@ -312,6 +374,123 @@ class DatasetStore:
         options = {**entry.options, "tomo_sinograms": {"source": entry.id}}
         return self._add(OpenDataset(uuid.uuid4().hex[:12], entry.path, view, options, entry.folder, entry.storage))
 
+    def open_volume(self, paths: Sequence[Path], storage: Storage | None = None, connection: str | None = None) -> str:
+        """Open reconstructed stores (.zarr from `reconstruct_series`) as one series, ordered by tomogram number, and
+        its three planes (xy, xz, yz) as open datasets (see `VolumePlane`). Chunks are cached in the shared cache.
+
+        Args:
+            paths: The stores, resolved, or paths on `storage` starting with "/".
+            storage: Read from this connection's storage.
+            connection: The connection's id, recorded in the planes' `options`.
+
+        Returns:
+            The volume's id (see `volume_info`).
+
+        Raises:
+            PdXrayError: If a store can't be opened, or the stores don't form one series.
+        """
+        series = open_volume_series([str(p) for p in paths], storage, self.cache)
+        volume_id = uuid.uuid4().hex[:12]
+        planes: dict[str, str] = {}
+        for plane in PLANES:
+            options: dict[str, Any] = {"volume": {"paths": [str(p) for p in paths], "plane": plane, "id": volume_id}}
+            if connection is not None:
+                options["connection"] = connection
+            view = VolumePlane(series, plane)
+            planes[plane] = self._add(
+                OpenDataset(uuid.uuid4().hex[:12], paths[0], view, options, paths[0].parent, storage)
+            ).id
+        with self._lock:
+            self._volumes[volume_id] = (series, planes)
+        return volume_id
+
+    def volume(self, volume_id: str) -> tuple[VolumeSeries, dict[str, str]]:
+        """The series and plane dataset ids of an open volume.
+
+        Raises:
+            NotFoundError: If no such volume is open.
+        """
+        with self._lock:
+            found = self._volumes.get(volume_id)
+        if found is None:
+            raise NotFoundError(f"No open volume with id '{volume_id}'. It may have been closed.")
+        return found
+
+    def volume_info(self, volume_id: str) -> dict[str, Any]:
+        """JSON description of an open volume: shape, tomograms, levels, per time step what the reconstruction
+        recorded (centre offset, clipped voxels, store, value range), and the three planes as open datasets."""
+        series, planes = self.volume(volume_id)
+        return {
+            "id": volume_id,
+            "paths": series.paths,
+            "shape": list(series.shape),
+            "tomograms": series.tomograms,
+            "levels": series.levels,
+            "voxel_size_um": series.voxel_size_um,
+            "steps": [jsonable(series.info(t)) for t in range(series.shape[0])],
+            "planes": {plane: self.info(self.get(dataset_id)) for plane, dataset_id in planes.items()},
+        }
+
+    def close_volume(self, volume_id: str) -> None:
+        """Close a volume: its planes, cached chunks and 3D views.
+
+        Raises:
+            NotFoundError: If no such volume is open.
+        """
+        _, planes = self.volume(volume_id)
+        for dataset_id in planes.values():
+            with contextlib.suppress(NotFoundError):
+                self.close(dataset_id)
+
+    def cutaway(
+        self,
+        volume_id: str,
+        t: int,
+        vmin: float,
+        vmax: float,
+        elevation: float = 25.0,
+        azimuth: float = -60.0,
+        size: int = 600,
+        fmt: ImageFormat = "png",
+    ) -> bytes:
+        """Shaded 3D view of time step `t` with a wedge cut away (`pd_xray.tomo.previews.render_cutaway`), from a
+        small stored level (longest edge ≤ CUTAWAY_EDGE if there is one). Grey from vmin (black) to vmax (white).
+        Takes seconds; cached.
+
+        Raises:
+            PdXrayError: If `t` or `size` is out of range, or the stores have no level small enough.
+        """
+        series, _ = self.volume(volume_id)
+        if not 0 <= t < series.shape[0]:
+            raise PdXrayError(f"Time step {t} is out of range for {series.shape[0]} tomograms.")
+        if not 100 <= size <= 2000:
+            raise PdXrayError(f"The 3D view's size must be 100 to 2000 pixels, got {size}.")
+        if not vmax > vmin:
+            raise PdXrayError(f"The 3D view needs vmax > vmin, got {vmin} and {vmax}.")
+        edges = [max(series.level_shape(level)) for level in range(series.levels)]
+        level = next((n for n, edge in enumerate(edges) if edge <= CUTAWAY_EDGE), series.levels - 1)
+        if edges[level] > CUTAWAY_MAX_EDGE:
+            raise PdXrayError(
+                f"The smallest stored level is {edges[level]} voxels across: too large for the 3D view. "
+                "Reconstruct with levels: 3 (the default)."
+            )
+
+        def render() -> bytes:
+            def load() -> NDArray[np.float32]:
+                values = series.read(t, level)
+                values.flags.writeable = False
+                return values
+
+            volume = self.cache.get_or_compute(("volume", volume_id, t, level), load)
+            centre = float(series.info(t).get("centre_offset_px") or 0.0)
+            radius = (series.shape[3] / 2 - abs(centre)) / 2**level
+            image = render_cutaway(volume, radius, (vmin, vmax), elevation, azimuth, size=size, step=1.0)
+            return encode(image, fmt)
+
+        key = ("cutaway", volume_id, t, level, vmin, vmax, elevation, azimuth, size, fmt)
+        result: bytes = self.cache.get_or_compute(key, render)
+        return result
+
     def _add(self, entry: OpenDataset) -> OpenDataset:
         with self._lock:
             self._open[entry.id] = entry
@@ -342,9 +521,27 @@ class DatasetStore:
         with self._lock:
             entry = self._open.pop(dataset_id, None)
             self._corrections.pop(dataset_id, None)
+            finished: tuple[str, VolumeSeries] | None = None  # a volume whose last plane this was
+            for volume_id, (series, planes) in list(self._volumes.items()):
+                if dataset_id in planes.values() and not any(p in self._open for p in planes.values()):
+                    del self._volumes[volume_id]
+                    finished = volume_id, series
         if entry is None:
             raise NotFoundError(f"No open dataset with id '{dataset_id}'.")
         self.cache.discard(lambda key: isinstance(key, tuple) and key[1] == dataset_id)
+        if finished is not None:  # drop its chunks (the stores may be rewritten) and 3D views
+            volume_id, series = finished
+            paths = set(series.paths)
+
+            def stale(key: Any) -> bool:
+                if not isinstance(key, tuple) or len(key) < 3:
+                    return False
+                return (key[0] == "omezarr" and key[2] in paths) or (
+                    key[0] in ("cutaway", "volume") and key[1] == volume_id
+                )
+
+            self.cache.discard(stale)
+            series.close()
         with self._lock:
             for pipeline_id in [p for p, (owner, _) in self._pipelines.items() if owner == dataset_id]:
                 del self._pipelines[pipeline_id]
@@ -517,19 +714,37 @@ class DatasetStore:
         read-only."""
         if level == 0:
             return self.frame(entry, index, pipeline)
+        plane = self._native(entry, pipeline, level)
 
         def shrink() -> NDArray[Any]:
-            array = halve(self.level(entry, index, level - 1, pipeline))
+            if plane is not None:  # a stored level of a reconstructed volume
+                array = plane.read_region(index, level, slice(None), slice(None))
+            else:
+                array = halve(self.level(entry, index, level - 1, pipeline))
             array.flags.writeable = False
             return array
 
         result: NDArray[Any] = self.cache.get_or_compute(("level", entry.id, index, pipeline, level), shrink)
         return result
 
+    @staticmethod
+    def _native(entry: OpenDataset, pipeline: str | None, level: int) -> VolumePlane | None:
+        """The volume plane, if `level` of this (unprocessed) frame is stored and read directly."""
+        plane = entry.dataset
+        return plane if pipeline is None and isinstance(plane, VolumePlane) and level < plane.native_levels else None
+
+    def _measured(self, entry: OpenDataset, index: tuple[int, ...], pipeline: str | None) -> NDArray[Any]:
+        """The frame that statistics and histograms describe: full resolution, or a volume plane's smallest stored
+        level (a whole full-resolution plane takes seconds to read; averaged voxels narrow the range slightly)."""
+        plane = entry.dataset
+        if pipeline is None and isinstance(plane, VolumePlane) and plane.native_levels > 1:
+            return self.level(entry, index, plane.native_levels - 1)
+        return self.frame(entry, index, pipeline)
+
     def stats(self, entry: OpenDataset, index: tuple[int, ...], pipeline: str | None = None) -> dict[str, float]:
-        """Display statistics of a full-resolution frame (see `render.frame_stats`). Cached."""
+        """Display statistics of a frame (see `render.frame_stats` and `_measured`). Cached."""
         result: dict[str, float] = self.cache.get_or_compute(
-            ("stats", entry.id, index, pipeline), lambda: frame_stats(self.frame(entry, index, pipeline))
+            ("stats", entry.id, index, pipeline), lambda: frame_stats(self._measured(entry, index, pipeline))
         )
         return result
 
@@ -559,7 +774,7 @@ class DatasetStore:
         lo, hi = low, high
         counts: list[int] = self.cache.get_or_compute(
             ("histogram", entry.id, index, pipeline, bins, lo, hi),
-            lambda: histogram(self.frame(entry, index, pipeline), bins, lo, hi),
+            lambda: histogram(self._measured(entry, index, pipeline), bins, lo, hi),
         )
         return {"low": lo, "high": hi, "counts": counts}
 
@@ -601,9 +816,15 @@ class DatasetStore:
             vmin = stats["low"] if vmin is None else vmin
             vmax = stats["high"] if vmax is None else vmax
 
+        plane = self._native(entry, pipeline, level)
+
         def render() -> bytes:
-            data = self.level(entry, index, level, pipeline)
-            image = to_uint8(data[row * size : (row + 1) * size, column * size : (column + 1) * size], vmin, vmax, tone)
+            rows, columns = slice(row * size, (row + 1) * size), slice(column * size, (column + 1) * size)
+            if plane is not None:  # only this tile's chunks (cached), not the whole plane
+                data = plane.read_region(index, level, rows, columns)
+            else:
+                data = self.level(entry, index, level, pipeline)[rows, columns]
+            image = to_uint8(data, vmin, vmax, tone)
             if image.ndim == 2 and cmap != "grey":
                 image = COLORMAPS[cmap][image]
             return encode(image, fmt)

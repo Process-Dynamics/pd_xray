@@ -89,6 +89,27 @@ images.files[0], images[0].shape
 Each frame is read from its own file on demand. All files must have the same shape and dtype (a mismatch raises
 when that frame is read).
 
+## Volumes as OME-Zarr (extra `[zarr]`)
+
+Reconstructed volumes over time, for lazy viewing from a NAS or S3: (t, z, y, x) uint16 with a fixed
+`scale_factor`/`add_offset`, 128³ chunks (Blosc zstd), levels ½, ¼, ⅛ (OME-Zarr 0.4, Zarr v2: napari, neuroglancer,
+zarr-python open it). Written directly with numcodecs, so it runs on Python 3.10–3.12.
+
+```python
+from pd_xray.io.omezarr import OmeZarrWriter, open_omezarr
+
+with OmeZarrWriter("recon/067.zarr", (n_steps, 2016, 2016, 2016), 1.1, (low, high), storage=nas) as writer:
+    for t in range(n_steps):
+        for z0 in range(0, 2016, 128):
+            writer.write(t, slab)          # (rows, y, x) float, top to bottom
+        writer.finish(t)                   # recorded in "time_steps_done"
+with open_omezarr("recon/067.zarr", level=0, storage=nas) as volume:
+    xz = volume.values(volume[0, :, 1008])  # reads only the chunks needed, in parallel
+```
+
+Keep `(low, high)` the same for a series; values outside are clipped (`writer.clipped`). 067: 13 GB per tomogram
+with levels (33 GB float32), error ≤ half a step (≈ 5e-8 1/pixel, noise 3e-5).
+
 ## VTK volumes → HDF5
 
 Legacy `.vtk` files (binary `STRUCTURED_POINTS`, one scalar field, e.g. phase-field simulation output). NumPy only,

@@ -75,6 +75,14 @@ class OpenRequest(BaseModel):
     axes: list[str] | None = None
 
 
+class VolumeOpenRequest(BaseModel):
+    """Body of POST /api/volumes: reconstructed stores (.zarr folders), shown as one series ordered by tomogram
+    number. With `connection`, the paths are on that connection (from its root)."""
+
+    paths: list[str]
+    connection: str | None = None
+
+
 class TomoLayoutModel(BaseModel):
     """Where a tomography scan's parts are inside its HDF5 files (see `pd_xray.tomo.TomoLayout`)."""
 
@@ -465,6 +473,44 @@ def create_app(settings: Settings) -> FastAPI:
     def tomo_scan(dataset_id: str, time_step: int) -> dict[str, Any]:
         """One time step's scan: projection/dark/flat counts, angles, single values (energy, …), warnings."""
         return store.tomo_scan(store.get(dataset_id), time_step)
+
+    @app.post("/api/volumes")
+    def open_volume(http: Request, request: VolumeOpenRequest) -> dict[str, Any]:
+        """Open reconstructed stores as one time series (finished tomograms only, ordered by tomogram number), with
+        its xy, xz and yz planes as datasets: frame axes (time, slice), tiles read from the stored levels."""
+        if not request.paths:
+            raise PdXrayError("Choose at least one volume store (.zarr folder).")
+        if request.connection is None:
+            storage = None
+            paths = [resolve_path(p, settings.roots) for p in request.paths]
+        else:
+            storage = connections.get(http.state.browser, request.connection).storage
+            paths = [Path("/" + normalise_path(p)) for p in request.paths]
+        return store.volume_info(store.open_volume(paths, storage, request.connection))
+
+    @app.get("/api/volumes/{volume_id}")
+    def get_volume(volume_id: str) -> dict[str, Any]:
+        return store.volume_info(volume_id)
+
+    @app.delete("/api/volumes/{volume_id}", status_code=204)
+    def close_volume(volume_id: str) -> None:
+        store.close_volume(volume_id)
+
+    @app.get("/api/volumes/{volume_id}/cutaway.{fmt}")
+    def volume_cutaway(
+        volume_id: str,
+        fmt: ImageFormat,
+        time: int,
+        vmin: float,
+        vmax: float,
+        elevation: float = 25.0,
+        azimuth: float = -60.0,
+        size: int = 600,
+    ) -> Response:
+        """3D view of time step `time`: the sample cylinder with a wedge cut away, shaded, grey `vmin`..`vmax`
+        (from a small stored level; takes seconds the first time)."""
+        content = store.cutaway(volume_id, time, vmin, vmax, elevation, azimuth, size, fmt)
+        return Response(content, media_type=MEDIA_TYPES[fmt], headers={"Cache-Control": "private, max-age=3600"})
 
     @app.get("/api/datasets")
     def list_datasets() -> list[dict[str, Any]]:

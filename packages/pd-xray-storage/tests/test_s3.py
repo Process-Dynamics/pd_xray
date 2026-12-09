@@ -3,6 +3,7 @@
 import hashlib
 from collections.abc import Iterator
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -128,3 +129,29 @@ def test_upload_cancel_resume(bucket: None, tmp_path: Path, monkeypatch: pytest.
         assert copy(storage, "copied/scan", local, "back", verify=True).copied == 2
         assert (tmp_path / "back" / "a.bin").read_bytes() == data
         assert int((tmp_path / "back" / "a.bin").stat().st_mtime) == 1_700_000_000
+
+
+def test_tomogram_from_and_to_s3(bucket: None, tmp_path: Path, beamline_tomogram: Any) -> None:
+    """Read a beamline tomogram (virtual datasets) lazily from S3; write a result locally and copy it to S3."""
+    h5py = pytest.importorskip("h5py")
+    pytest.importorskip("pd_xray.tomo")
+    import numpy as np
+
+    from pd_xray.io import open_dataset
+    from pd_xray.storage import LocalStorage, copy
+    from pd_xray.tomo import open_tomo_scan
+
+    path = beamline_tomogram(tmp_path / "raw")
+    with h5py.File(tmp_path / "raw" / path, "r") as local:
+        data = local["exchange/data"][()]
+    with S3Storage("lab", **KEYS) as storage:
+        copy(LocalStorage(tmp_path / "raw"), "scan", storage, "raw/scan")
+        with open_tomo_scan(f"raw/{path}", storage=storage) as scan:
+            np.testing.assert_array_equal(scan.projections[:, 3], data[:, 3])
+            assert scan.angles is not None and len(scan.angles) == len(data)
+            result = scan.projections[:].astype(np.float32).mean(axis=0)
+        with h5py.File(tmp_path / "volume.h5", "w") as f:
+            f["volume"] = result[None]
+        copy(LocalStorage(tmp_path), "volume.h5", storage, "recon/volume.h5", verify=True)
+        with open_dataset("recon/volume.h5", storage=storage, dataset="volume") as volume:
+            np.testing.assert_array_equal(volume[0], result)

@@ -16,5 +16,12 @@ dependencies = [
     "scipy>=1.11",  # preprocessing (median, FFT)
 ]
 
+[project.optional-dependencies]
+# `pd-xray-tomo reconstruct`: series reconstruction from a config file (NAS/S3, OME-Zarr, TIFF previews).
+pipeline = ["pd-xray-io[tiff,zarr]~=0.2.0", "pd-xray-storage[sftp,s3]~=0.2.0", "pyyaml>=6.0"]
+
+[project.scripts]
+pd-xray-tomo = "pd_xray.tomo.cli:main"
+
 [tool.hatch.build.targets.wheel]
 packages = ["src/pd_xray"]

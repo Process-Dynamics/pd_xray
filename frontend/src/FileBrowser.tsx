@@ -1,11 +1,19 @@
 // Folder browser within the server's allowed roots and this browser's remote connections (NAS, S3). Opens local
 // files, file sequences and HDF5 datasets, and copies files and folders anywhere. With `onOpenFiles` (tomography),
-// HDF5 files are ticked and opened together instead; with `onPickFile` (File contents page, choosing a file), clicking one only reports it.
+// HDF5 files are ticked and opened together instead; with `onOpenVolumes` (volume viewer), .zarr folders are; with `onPickFile` (File contents page, choosing a file), clicking one only reports it.
 // The panel is resizable (drag its right edge).
 
 import { type PointerEvent, useCallback, useEffect, useState } from "react";
 
-import { api, type Connection, type Hdf5Dataset, type Listing, type Location, type OpenOptions } from "./api";
+import {
+  api,
+  type Connection,
+  type FileEntry,
+  type Hdf5Dataset,
+  type Listing,
+  type Location,
+  type OpenOptions,
+} from "./api";
 import { ConnectionDialog } from "./ConnectionDialog";
 import { CopyDialog } from "./CopyDialog";
 import { formatBytes } from "./format";
@@ -31,6 +39,9 @@ interface Props {
   onDisconnected: (connectionId: string) => void;
   /** Tomography mode: HDF5 files get a tick box; clicking one or "Open" calls this. Other files can't be opened. */
   onOpenFiles?: (selection: FileSelection) => void;
+  /** Volume viewer mode: .zarr folders (reconstructed stores) get a tick box; clicking one or "Open" calls this.
+   * Files can't be opened. */
+  onOpenVolumes?: (selection: FileSelection) => void;
   /** File contents page, choosing a file: clicking a file calls this (nothing is opened). Only HDF5 files, or
    * those `pickable` accepts, can be clicked. */
   onPickFile?: (file: { path: string; connection?: string; name: string }) => void;
@@ -42,6 +53,7 @@ interface Props {
 
 const MAX_ROWS = 2000; // keep huge folders responsive; the filter finds the rest
 const HDF5 = /\.(h5|hdf5|hdf|nxs)$/i;
+const ZARR = /\.zarr$/i;
 const WIDTH_KEY = "pd-xray.browser-width";
 const DEFAULT_WIDTH = 300;
 const byName = (a: string, b: string) => a.localeCompare(b, undefined, { numeric: true }); // t_2 before t_10
@@ -105,6 +117,7 @@ export function FileBrowser({
   opened,
   onDisconnected,
   onOpenFiles,
+  onOpenVolumes,
   onPickFile,
   pickable,
   openLabel,
@@ -187,13 +200,22 @@ export function FileBrowser({
   const needle = filter.trim().toLowerCase();
   const entries = (listing?.entries ?? []).filter((e) => e.name.toLowerCase().includes(needle));
   const sequences =
-    onOpenFiles || onPickFile ? [] : (listing?.sequences ?? []).filter((s) => s.pattern.toLowerCase().includes(needle));
-  const hdf5Files = onOpenFiles ? entries.filter((e) => e.kind === "file" && HDF5.test(e.name)) : [];
+    onOpenFiles || onOpenVolumes || onPickFile
+      ? []
+      : (listing?.sequences ?? []).filter((s) => s.pattern.toLowerCase().includes(needle));
+  /** Entries opened together (ticked): HDF5 files (tomography) or .zarr folders (volumes). */
+  const selectable = (e: FileEntry) =>
+    onOpenFiles
+      ? e.kind === "file" && HDF5.test(e.name)
+      : onOpenVolumes !== undefined && e.kind === "dir" && ZARR.test(e.name);
+  const onSelection = onOpenFiles ?? onOpenVolumes;
+  const selectableEntries = entries.filter(selectable);
+  const selectionNoun = onOpenFiles ? "HDF5" : "stores";
 
   /** Tick or untick a file; with Shift, everything from the last ticked file to this one (in the list shown). */
   const tick = (path: string, on: boolean, range: boolean) => {
     const next = new Set(ticked);
-    const paths = hdf5Files.map((e) => e.path);
+    const paths = selectableEntries.map((e) => e.path);
     const [a, b] = [paths.indexOf(lastTicked ?? ""), paths.indexOf(path)];
     for (const p of range && a >= 0 ? paths.slice(Math.min(a, b), Math.max(a, b) + 1) : [path]) {
       if (on) next.add(p);
@@ -205,7 +227,7 @@ export function FileBrowser({
   const openTicked = (paths: string[]) => {
     const sorted = [...paths].sort((a, b) => byName(name(a), name(b)));
     const label = sorted.length === 1 ? name(sorted[0]!) : `${sorted.length} files in ${name(listing?.path || "")}`;
-    onOpenFiles?.({ paths: sorted, connection: remote?.id, label });
+    onSelection?.({ paths: sorted, connection: remote?.id, label });
   };
   const name = (path: string) => path.split("/").pop() ?? path;
   const top = !remote && listing?.path == null;
@@ -270,12 +292,15 @@ export function FileBrowser({
           ))}
         </div>
       )}
-      {onOpenFiles && hdf5Files.length > 0 && (
+      {onSelection && selectableEntries.length > 0 && (
         <div className="browser-selection">
           <span>
-            {ticked.size} of {hdf5Files.length} HDF5 ticked
+            {ticked.size} of {selectableEntries.length} {selectionNoun} ticked
           </span>
-          <button onClick={() => setTicked(new Set(hdf5Files.map((e) => e.path)))} title="Tick every HDF5 file shown">
+          <button
+            onClick={() => setTicked(new Set(selectableEntries.map((e) => e.path)))}
+            title={`Tick every ${onOpenFiles ? "HDF5 file" : "store"} shown`}
+          >
             All
           </button>
           <button disabled={ticked.size === 0} onClick={() => setTicked(new Set())}>
@@ -324,7 +349,16 @@ export function FileBrowser({
         ))}
         {entries.slice(0, MAX_ROWS).map((e) => {
           const row =
-            e.kind === "dir" ? (
+            e.kind === "dir" && onOpenVolumes && selectable(e) ? (
+              <button
+                key={e.path}
+                className="row"
+                title={`Open ${e.name} (reconstructed volume)` + (remote ? `\nRead from ${remote.name} as needed` : "")}
+                onClick={() => openTicked([e.path])}
+              >
+                <span className="row-name">🧊 {e.name}</span>
+              </button>
+            ) : e.kind === "dir" ? (
               <button
                 key={e.path}
                 className="row"
@@ -341,7 +375,9 @@ export function FileBrowser({
                     ? !(pickable ?? ((fileName: string) => HDF5.test(fileName)))(e.name)
                     : onOpenFiles
                       ? !HDF5.test(e.name)
-                      : !e.openable
+                      : onOpenVolumes
+                        ? true
+                        : !e.openable
                 }
                 title={e.name + (remote ? `\nRead from ${remote.name} as needed (not copied)` : "")}
                 onClick={() =>
@@ -356,7 +392,7 @@ export function FileBrowser({
                 <span className="row-meta">{formatBytes(e.size)}</span>
               </button>
             );
-          const tickable = onOpenFiles && e.kind === "file" && HDF5.test(e.name);
+          const tickable = selectable(e);
           return (
             <div key={e.path} className="connection-row">
               {tickable && (

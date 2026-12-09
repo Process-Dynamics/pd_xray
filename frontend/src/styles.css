@@ -1197,3 +1197,93 @@ label.row {
   font-weight: 600;
   outline: 2px solid var(--accent, #4a90d9);
 }
+
+/* Volumes page: one view, or 2 x 2 (xy, xz, yz, 3D) */
+.volume-grid {
+  flex: 1;
+  display: grid;
+  gap: 2px;
+  min-height: 0;
+  background: var(--border);
+}
+
+.volume-grid-4 {
+  grid-template: 1fr 1fr / 1fr 1fr;
+}
+
+.volume-cell {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  background: var(--panel);
+}
+
+.volume-cell-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 3px 8px;
+}
+
+.volume-cell-head .slider-row {
+  min-width: 0;
+}
+
+.volume-cell-head label {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--muted);
+}
+
+.volume-plane {
+  font-weight: 600;
+  min-width: 24px;
+}
+
+.volume-cutaway {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  place-items: center;
+  background: #fff;
+  overflow: hidden;
+}
+
+.volume-cutaway img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+
+.volume-cutaway-note {
+  position: absolute;
+  left: 8px;
+  bottom: 6px;
+  color: #444;
+}
+
+.volume-layouts {
+  display: flex;
+  gap: 4px;
+}
+
+.volume-info {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 2px 10px;
+  margin: 0;
+}
+
+.volume-info dt {
+  color: var(--muted);
+}
+
+.volume-info dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}

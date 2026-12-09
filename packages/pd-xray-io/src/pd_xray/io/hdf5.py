@@ -12,6 +12,7 @@ from numpy.typing import NDArray
 from pd_xray.core import PdXrayError, X, Y, import_optional
 from pd_xray.io.dataset import FRAME, Dataset, split_key
 from pd_xray.io.formats import FileStore, readable
+from pd_xray.io.virtual import VirtualDataset, resolve_virtual
 
 __all__ = [
     "DatasetSelectionError",
@@ -236,7 +237,7 @@ def _dtype_name(h5py: Any, dtype: np.dtype[Any]) -> str:
     return f"string ({info.encoding}, {'variable length' if info.length is None else f'{info.length} bytes'})"
 
 
-def _dataset_node(name: str, obj: Any, max_values: int, preview: int) -> HDF5Node:
+def _dataset_node(name: str, obj: Any, max_values: int, preview: int, remote: bool) -> HDF5Node:
     warnings: list[str] = []
     dtype = _dtype_name(h5py_module(), obj.dtype)
     if obj.shape is None:  # null dataspace
@@ -248,7 +249,9 @@ def _dataset_node(name: str, obj: Any, max_values: int, preview: int) -> HDF5Nod
         warnings.append(f"Could not check the written extent: {error}")
     value = first = None
     try:
-        if obj.size <= max_values:
+        if remote and obj.is_virtual:  # through a file object HDF5 would read the fill value, not the sources
+            warnings.append("Virtual dataset: values not shown for files read through a connection.")
+        elif obj.size <= max_values:
             value = to_python(obj[()])
         elif obj.ndim == 1:
             first = to_python(obj[:preview])
@@ -323,7 +326,7 @@ def hdf5_tree(
                     nodes.append(HDF5Node(name, "group", _all_attrs(obj)))
                     walk(obj, name)
                 elif isinstance(obj, h5py.Dataset):
-                    nodes.append(_dataset_node(name, obj, max_values, preview))
+                    nodes.append(_dataset_node(name, obj, max_values, preview, storage is not None))
                 else:  # committed datatype
                     nodes.append(HDF5Node(name, "datatype", _all_attrs(obj), dtype=str(obj.dtype)))
             except Exception as error:
@@ -390,7 +393,7 @@ class HDF5Dataset(Dataset):
             obj = self._file.get(name)
             if not isinstance(obj, h5py.Dataset):
                 raise DatasetSelectionError(f"'{name}' is not a dataset in {self.path.name}.")
-            self._dataset = obj
+            obj = self._dataset = resolve_virtual(obj, self.path, storage)  # sources from the same storage
             shape, missing, warnings = checked_extent(obj)
             metadata = dataset_attrs(obj)
             if missing:
@@ -407,6 +410,8 @@ class HDF5Dataset(Dataset):
         return read_h5(self._dataset, *split_key(key, self.shape[0]))
 
     def close(self) -> None:
+        if isinstance(getattr(self, "_dataset", None), VirtualDataset):
+            self._dataset.close()
         self._file.close()
         if self._handle is not None:
             self._handle.close()

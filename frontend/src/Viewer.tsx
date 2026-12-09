@@ -40,6 +40,9 @@ export interface RowLine {
   width: number;
   height: number;
   onChange: (row: number) => void;
+  /** Shown before the row number (default "row") and as the tooltip (default: the sinogram row). */
+  label?: string;
+  title?: string;
 }
 
 const LOAD_TIMEOUT_MS = 60_000; // safety net for tiles: a load that never completes must not block later frames
@@ -232,7 +235,6 @@ export function Viewer({ view, onShown, onLoading, onPreview, onError, rowLine =
     // The row line: an overlay in viewport coordinates (the image is 1 wide), dragged without panning the image.
     const lineElement = document.createElement("div");
     lineElement.className = "row-line";
-    lineElement.title = "Drag to choose the sinogram row";
     const label = document.createElement("span");
     lineElement.appendChild(label);
     const rowAt = (event: Event): number | null => {
@@ -291,11 +293,12 @@ export function Viewer({ view, onShown, onLoading, onPreview, onError, rowLine =
       return;
     }
     const location = new OpenSeadragon.Rect(0, (rowLine.row + 0.5) / rowLine.width, 1, 0);
-    current.label.textContent = `row ${rowLine.row}`;
+    current.label.textContent = `${rowLine.label ?? "row"} ${rowLine.row}`;
+    current.element.title = rowLine.title ?? "Drag to choose the sinogram row";
     if (current.placed) osd.updateOverlay(current.element, location);
     else osd.addOverlay({ element: current.element, location });
     current.placed = true;
-  }, [rowLine?.row, rowLine?.width, rowLine === null]); // only when the line moves, appears or goes
+  }, [rowLine?.row, rowLine?.width, rowLine?.label, rowLine === null]); // only when the line moves, appears or goes
 
   return (
     <div className="viewer">

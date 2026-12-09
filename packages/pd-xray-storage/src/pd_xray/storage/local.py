@@ -1,6 +1,7 @@
 """Local folders, including NFS/SMB mounts."""
 
 import os
+import shutil
 from pathlib import Path
 from typing import BinaryIO
 
@@ -61,6 +62,12 @@ class LocalStorage(Storage):
                     )
                 )
         return entries
+
+    def free_space(self, path: str = "") -> int | None:
+        target = self.full_path(path)
+        while not target.exists() and target != target.parent:
+            target = target.parent
+        return shutil.disk_usage(target).free
 
     def open(self, path: str) -> BinaryIO:
         return self.full_path(path).open("rb")

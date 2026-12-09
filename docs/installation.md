@@ -69,6 +69,7 @@ Without a release, install from a clone (core first, because the others depend o
 pip install ./packages/pd-xray-core "./packages/pd-xray-io[hdf5,tiff]"     # e.g. read HDF5 and TIFF only
 pip install ./packages/pd-xray-processing
 pip install ./packages/pd-xray-tomo                                 # tomography (pulls io[hdf5])
+pip install "./packages/pd-xray-tomo[pipeline]"                     # + `pd-xray-tomo reconstruct` (NAS, Zarr, TIFF)
 pip install "./packages/pd-xray-storage[sftp]"                            # NAS access
 ```
 
@@ -86,7 +87,7 @@ python3 -m venv ~/pd-xray-venv
 source ~/pd-xray-venv/bin/activate
 pip install numpy==1.26.4 h5py==3.16.0 hdf5plugin==7.1.0 tifffile==2025.5.10 pillow==12.3.0 scipy==1.15.3 \
     scikit-image==0.25.2 pyyaml==6.0.3 asyncssh==2.24.0 boto3==1.43.114 fastapi==0.142.2 uvicorn==0.54.0 \
-    websockets==16.1.1
+    websockets==16.1.1 numcodecs==0.13.1   # numcodecs: no aarch64 wheel on PyPI, builds from source (or conda-forge)
 pip install ./packages/pd-xray-core "./packages/pd-xray-storage[all]" "./packages/pd-xray-io[all]" \
     ./packages/pd-xray-processing ./packages/pd-xray-tomo ./packages/pd-xray-server
 ```

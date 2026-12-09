@@ -36,6 +36,7 @@ export function useShell(): ShellContext {
 export const PAGES = [
   { path: "/radiography", title: "Radiography" },
   { path: "/tomography", title: "Tomography" },
+  { path: "/volumes", title: "Volumes" },
   { path: "/contents", title: "File contents" },
 ] as const;
 

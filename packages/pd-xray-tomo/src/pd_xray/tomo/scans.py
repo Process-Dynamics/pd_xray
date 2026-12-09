@@ -29,6 +29,7 @@ from pd_xray.io.hdf5 import (
     read_h5,
     to_python,
 )
+from pd_xray.io.virtual import VirtualDataset, resolve_virtual
 
 __all__ = [
     "CUSTOM",
@@ -140,13 +141,22 @@ class _Frames(Dataset):
         pass  # the scan owns the file
 
 
-def _angles_values(h5py: Any, obj: Any, name: str, where: str) -> tuple[NDArray[np.float64], str | None]:
+def _angles_values(
+    h5py: Any, obj: Any, name: str, path: str | Path, storage: FileStore | None
+) -> tuple[NDArray[np.float64], str | None]:
+    where = Path(path).name
     if not isinstance(obj, h5py.Dataset):
         raise TomoLayoutError(f"{where} has no dataset '{name}' (angles).")
     if obj.ndim > 1 or np.dtype(obj.dtype).kind not in "biuf":
         raise TomoLayoutError(f"{where}: angles '{name}' must be 1D numbers, not {obj.shape} {obj.dtype}.")
     unit = obj.attrs.get("units", obj.attrs.get("unit"))
-    return np.asarray(obj[()], np.float64).ravel(), None if unit is None else str(to_python(unit))
+    source = resolve_virtual(obj, path, storage)  # e.g. the beamline's theta, a VDS over a _theta.h5 file
+    try:
+        values = np.asarray(source[()], np.float64).ravel()
+    finally:
+        if isinstance(source, VirtualDataset):
+            source.close()
+    return values, None if unit is None else str(to_python(unit))
 
 
 def read_angles(
@@ -162,7 +172,7 @@ def read_angles(
     """
     h5py = h5py_module()
     with readable(path, storage) as source, h5py.File(source, "r") as file:
-        return _angles_values(h5py, file.get(dataset), dataset, Path(path).name)
+        return _angles_values(h5py, file.get(dataset), dataset, path, storage)
 
 
 class TomoScan:
@@ -185,6 +195,7 @@ class TomoScan:
         self.path = Path(path)
         self.warnings: list[str] = []
         self._storage = storage
+        self._virtual: list[VirtualDataset] = []  # virtual datasets read through `storage` (hold source files)
         self._handle = None if storage is None else storage.open(str(self.path))
         try:
             self._file = h5py.File(self.path if self._handle is None else self._handle, "r")
@@ -213,20 +224,19 @@ class TomoScan:
         obj = self._file.get(name)
         if not isinstance(obj, h5py.Dataset):
             raise TomoLayoutError(f"{self.path.name} has no dataset '{name}' (layout: {self.layout}).")
-        return obj
+        if self._storage is None:
+            return obj
+        resolved = resolve_virtual(obj, self.path, self._storage)  # VDS sources from the same storage
+        if isinstance(resolved, VirtualDataset):
+            self._virtual.append(resolved)
+        return resolved
 
     def _frames(self, h5py: Any, name: str, role: str) -> tuple[Any, int]:
         obj = self._dataset(h5py, name)
         if obj.ndim != 3:
             raise TomoLayoutError(f"{self.path.name}: {role} '{name}' must be 3D (frame, y, x), not {obj.shape}.")
-        if obj.is_virtual:
+        if self._storage is None and obj.is_virtual:
             # HDF5 reads the regions of sources it can't find as the fill value, without an error.
-            if self._handle is not None:
-                raise TomoLayoutError(
-                    f"{self.path.name}: {role} '{name}' is a virtual dataset; its source files can only be found on "
-                    "a disk or mounted folder (e.g. NFS), not through a connection. Mount the folder, or open the "
-                    "source files themselves."
-                )
             missing = missing_virtual_sources(obj, self.path)
             if missing:
                 raise TomoLayoutError(
@@ -283,7 +293,7 @@ class TomoScan:
     def _read_angles(self, h5py: Any, name: str) -> tuple[NDArray[np.float64], str | None]:
         """The angles dataset's values and unit, from this file or `layout.angles_file`."""
         if self.layout.angles_file is None:
-            return _angles_values(h5py, self._file.get(name), name, self.path.name)
+            return _angles_values(h5py, self._file.get(name), name, self.path, self._storage)
         return read_angles(self.layout.angles_file, name, self._storage)
 
     def _read_scalars(self, h5py: Any) -> dict[str, tuple[Any, str | None]]:
@@ -299,6 +309,8 @@ class TomoScan:
 
     def close(self) -> None:
         """Close the file. Safe to call more than once."""
+        for virtual in getattr(self, "_virtual", []):
+            virtual.close()
         if hasattr(self, "_file"):
             self._file.close()
         if self._handle is not None:

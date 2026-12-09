@@ -3,7 +3,10 @@
 One step at a time, in order. A step is done when it meets "Done" and the user has reviewed it.
 `[ ]` todo · `[~]` in progress · `[x]` done. Resolve a step's open decisions before starting it.
 
-**Current:** 5.7 reconstruction quality: library preprocessing (`Corrections`) + mirror centre + first full corrected volume built 2026-12-04, central-disc artefact diagnosed, awaiting user review; 5.5 + 5.6 single-tomogram reconstruction (CIL) checked by the user on real data; 5.4 sinogram view built, awaiting review. 5.3a (package split, `pd-xray-tomo`) done (user OK), tomography guide written; 5.3 (flat/dark correction) accepted; 5.2e (tomograms across files) reviewed, 5.2d (File contents page), 5.2c (angles from another file), 5.2b (survive HDF5 crashes) and 5.2a (HDF5 contents page) built, awaiting review; 5.2 (open tomography scans) awaits the real files. Before that, 1.9: v0.2.0 (adds 4.0 VTK → HDF5) being released; v0.1.0 out. README/docs rewritten for users.
+**Current:** session closed 2026-12-09. 5.11 volume viewer (Volumes page: xy/xz/yz + time + 3D cut-away, several
+stores as one series) accepted by the user ("all good"); its open points stay listed. 5.7c series pipeline ran on a
+real series (two stores, user OK); its open points still to review. Awaiting user OK: 5.7c decisions (`[pipeline]`
+extra, `Storage.free_space`, writer `resume`/`finish(info)`) and D14. Next step: the user chooses (5.8, 5.12, …). 5.7b OME-Zarr on Synology tested by the user (OK). 5.7a built 2026-12-05. Before: 5.7 reconstruction quality: library preprocessing (`Corrections`) + mirror centre + first full corrected volume built 2026-12-04, central-disc artefact diagnosed, awaiting user review; 5.5 + 5.6 single-tomogram reconstruction (CIL) checked by the user on real data; 5.4 sinogram view built, awaiting review. 5.3a (package split, `pd-xray-tomo`) done (user OK), tomography guide written; 5.3 (flat/dark correction) accepted; 5.2e (tomograms across files) reviewed, 5.2d (File contents page), 5.2c (angles from another file), 5.2b (survive HDF5 crashes) and 5.2a (HDF5 contents page) built, awaiting review; 5.2 (open tomography scans) awaits the real files. Before that, 1.9: v0.2.0 (adds 4.0 VTK → HDF5) being released; v0.1.0 out. README/docs rewritten for users.
 Left: colleague install, Jetson. 2.4b (S3) waits for bucket access; real S3 check of 2.3 too.
 Phase 2 (2.1–2.3) ran before 1.8; 2.4 runs before 1.9.
 Open items: Starlette TestClient warns `httpx` → `httpx2` (harmless); threshold's default value 0 keeps everything.
@@ -468,7 +471,81 @@ Second round (2026-12-04/05, user: BUILD):
 - User: no reduced-voxel copies as data (`bin_volume.py` = quick look only); keep full resolution, chunk well.
 - Open: Paganin 3 vs 5 px; algotom stripes; HQ scan (2000 angles); segmentation (simple, then nnU-Net, own env).
 
-### [ ] 5.8 Crop to the sample, full-resolution chunked output (user step 1)
+### [~] 5.7a Read from Synology, read/write S3 (user: first step of the reconstruction work)
+- `reconstruction.ipynb` = step-by-step reconstruction of a time series with the 5.7 sweep values; tasks below
+  are added to it one by one.
+- Had: storage SFTP/S3 read, S3 write, `copy`; `storage=` in io/tomo. Missing: the beamline's virtual datasets
+  through a connection (refused; angles would read as 0; nested VDS segfaults HDF5).
+- Built: io `pd_xray.io.virtual` (`VirtualDataset`, `resolve_virtual`, `VirtualSourceError`): sources opened from
+  the same storage, nested + interleaved + unlimited mappings; used by `open_dataset`, `open_tomo_scan`, angles;
+  `hdf5_tree` doesn't show VDS values over a connection. Writing to S3 = local HDF5 + `copy`.
+- Tests: VDS reads = HDF5's local reads; TOMCAT-like nested tomogram over SFTP (sshd stand-in) and S3 (moto).
+  Real 067 file through a storage = direct read (row, frame, angles, darks, flats). Real NAS/S3: user checks.
+- New notebook `examples/pd-xray-tomo/reconstruction_series.ipynb` (user: code only, no markdown): NAS
+  connection, list tomograms (`<folder>/<folder>.h5`), open one, frame/sinogram/dark/flat. Smoke-tested with
+  `LocalStorage` on 067; real NAS: user fills HOST/USER/ROOT/EXPERIMENT.
+- Notebook: first 5 projections (shared colour limits); darks/flats per frame (histograms, mean, std, saturated,
+  histogram distance, pattern rms vs median frame); off = mean change > 2 % or pattern rms > 2× median. 067:
+  darks 0, 1 and flat 0 off (as found in 5.7); projection 0 visibly darker. Real NAS: sinogram row took 20.6 s
+  (960 small reads in sequence); parallel source reads later (user: exploration stage first).
+- Notebook reconstruction, step by step (5.7 defaults; omits projection 0, darks 0–1, flat 0): references, defects
+  + row bands, `Corrections`, block of rows → defects/zingers → T → flux → −ln / Paganin (= `prepare_block`
+  exactly) → rings → centre (mirror, sweep) → plain vs corrected slice → `reconstruct_tomogram` (96-row test slab
+  by default) → xy/xz/yz. Locally on 067: centre −1.68 px at row 1008.
+- Padding test (copy: `reconstruction_series_padding.ipynb`, original untouched): pad T by 256 px at the start
+  (edge / air T = 1) before Paganin, rings, FBP. RMS change vs current, of contrast: inner 0.06 / 0.09 %, rim
+  0.10 / 0.28 %, outside the sample 1.0 / 1.4 % → negligible inside the sample (as 5.8 stage E found).
+- User: keep padding before FBP only. Notebook steps 13–17: full volume (`{EXPERIMENT}_full.h5`, 2016³ float32,
+  `voxel_size_um`/`element_size_um` = 1.1, `source`); one read pass (30 s locally) → full-res xz/yz + 4× binned
+  copy; 2D xy/xz/yz in µm, outside `RADIUS_UM` (None: field of view) removed; 3D cut-away = own NumPy ray cast
+  (first hit, face shading; matplotlib 3D mis-sorts polygons), 2 views, ~30 s.
+
+### [~] 5.7b Volume storage on S3 (user: before 5.10; lazy reads for viewing, time series)
+- Tests 2026-12-06 (067 volume): uint16 (scale/offset) error 2.7e-8 vs noise 2.8e-5; Blosc zstd5 shuffle best
+  (11.8 GB/tomogram vs 33 GB float32; gzip 14.3). S3 model (25 ms + 100 MB/s per request): xy slice HDF5 15.7 s
+  (h5py serial) vs Zarr 1.07 s (16 parallel), xz 4.0 vs 0.28 s; ½ level 0.28 / 0.07 s.
+- Plan: OME-Zarr (Zarr v2 format), (t, z, y, x), chunks (1, 128³), uint16 + scale/offset, Blosc zstd5 shuffle,
+  ½–⅛ levels, written slab by slab (128 rows) straight to S3; raw stays on Synology. ~13.5 GB/tomogram with levels.
+- Dependency (to confirm): zarr 2.18.3 + numcodecs 0.13.1, the last for Python 3.10 / NumPy 1.26 (zarr 3: ≥ 3.11,
+  3.1+: NumPy ≥ 2). numcodecs 0.13.1 has no aarch64 wheel on PyPI (Jetson: conda-forge or build).
+- User: S3 needs more permissions → Synology (SFTP) for now, same layout; S3 later. napari removed (needs zarr 3).
+- Built (option A, no zarr dependency): io `pd_xray.io.omezarr` (`OmeZarrWriter` slab by slab, levels on the fly,
+  chunks written once in parallel through any `upload` storage or local disk; `open_omezarr` lazy parallel reads,
+  `values()`); extra `[zarr]` = numcodecs >=0.13.1,<0.17; zarr 3.1.5 in dev env for tests only. Tests: round trip,
+  levels, indexing vs NumPy, zarr-python reads it, SFTP stand-in. Local 067: 127 s, 13 GB, 4690 files, error ≤ ½
+  step. Notebook steps 18–19: write to Synology, read back, compare (user runs; I don't touch Synology/S3).
+- User 2026-12-06: write + read-back on Synology works.
+
+### [~] 5.7c Series reconstruction pipeline (user: notebook → package, config/YAML, dry run, overnight runs)
+- Built: tomo `pipeline` (`SeriesConfig`, `plan_series` dry run, `reconstruct_series`), `previews`
+  (`render_cutaway` NumPy port, `outside_cylinder`), `cli` (`pd-xray-tomo reconstruct CONFIG [--dry-run] [--log]`).
+  Example: `examples/pd-xray-tomo/reconstruct_series.yaml` (067 values). Every data-changing value is required.
+- Per tomogram n of a continuous scan: projections n·P…(n+1)·P−1, then `projections_used`; references and bad
+  pixels once; row bands + mirror centre per tomogram (or fixed); slabs → `reconstruct_rows` → `OmeZarrWriter`;
+  previews (3 xy, xz, yz float32 TIFF with NaN outside, one 3D RGB TIFF). Value range fixed per series (given,
+  from the resumed store, or measured on the first tomogram). time_steps "start:step:stop" stop included, 0-based.
+- Resume: `OmeZarrWriter(resume=True)` keeps finished steps; `finish(t, info)` stores per-step info ("steps").
+- Existing store (2026-12-06): continued only with the same tomograms (`tomograms` attr = time_steps), shape and
+  value range; otherwise the run and dry run stop before writing (bug fixed: same-count other time_steps used to be
+  skipped as done and relabelled). Dry run "Existing:" line says kept / to do / REPLACED (overwrite), preview clashes;
+  size counts only tomograms to do. More time steps → another zarr_path. Open: grow one store per scan instead?
+- Dry run: shapes, angle span per tomogram (warns if not n·180°), output exists/resume, size vs free space
+  (`Storage.free_space`, new: local disk usage, SFTP statvfs, else None), RAM, benchmark slab → time estimate.
+- Decisions to confirm: tomo extra `[pipeline]` (io[tiff,zarr], storage[sftp,s3], pyyaml) + console script; only
+  the CLI imports `pd_xray.storage` (library stays storage-agnostic). Write time estimated as = read speed.
+- User 2026-12-06: `projections_per_tomogram` shown as 960 in the example; darks/flats from other files/folders
+  (`dark_files`, `flat_files`, `dark_dataset`, `flat_dataset`; default: in the scan file). Built + tested.
+- Open: slab edges change slices ≤ 3e-5 (0.2× noise) via Paganin's finite row margin (wider margin would fix);
+  free space over Synology SFTP untested (may say "unknown"); write-time estimate assumes write = read speed;
+  decisions above (extra `[pipeline]`, `Storage.free_space`, writer `resume`/`finish(info)`) await user OK.
+- Viewing: done in 5.11 (Volumes page; per-step info shown per tomogram).
+- Local 067 (local storage both ways): dry run 43 s, centre −1.68 px (= notebook), estimate 9 min/tomogram.
+
+### [~] 5.8 Crop to the sample, full-resolution chunked output (user step 1)
+- 2026-12-05 sweep stage E (user: CODE): CIL `Padder` (edge / linear_ramp), detector crop to the sample's
+  columns (CIL `Slicer`), sample-only `ImageGeometry`. Row 1030, sample 1.8 mm at (1045, 990) px (by eye):
+  padding changes nothing on the full detector (air at the edges); crop keeps 1755/2016 columns, differs from full
+  by 1.9 % of contrast unpadded, 1.1–1.3 % padded; sample square = 69 % of voxels, identical values (2e-7).
 - Reconstruct only the sample: user gives sample diameter (mm) + pixel size (µm) → smaller CIL `ImageGeometry`
   (sample is ~60 px off-axis: also its centre). Losing some edge is OK.
 - Write full resolution in 3D chunks (e.g. 64³–128³, compressed?) so xz/yz and remote reads are fast; check Fiji.
@@ -480,8 +557,20 @@ Second round (2026-12-04/05, user: BUILD):
 ### [ ] 5.10 Automated pipeline (user step 3)
 - Synology → reconstruct → S3, with `pd_xray.storage`; job per tomogram, logs, resumable.
 
-### [ ] 5.11 Volume viewer in our frontend (user step 4)
+### [x] 5.11 Volume viewer in our frontend (user step 4)
 - 2D first: xy, xz, yz slices with sliders, served from the chunked volumes.
+- User 2026-12-06: own frontend (not third party); layout chosen by the user (one plane or all); several stores = one
+  series by tomogram number; 3D = server-rendered cut-away; used on a workstation over a port forward.
+- Built: io `OmeZarrVolume(cache=)` (`ChunkCache` protocol: decoded chunks in the server's LRU); tomo `volumes`
+  (`VolumeSeries`/`open_volume_series`: finished steps only, sorted by tomogram, duplicate/shape errors, `info(t)`);
+  server `VolumePlane` datasets (frame axes time, slice) whose levels/tiles read the stored levels directly (tiles:
+  only their chunks), stats/histogram on the ⅛ level; `POST/GET/DELETE /api/volumes`, `GET …/cutaway.png`
+  (`render_cutaway`, level ≤ 320 voxels, step 1.0; ~3–6 s, cached). Frontend: Volumes page, browser .zarr ticking,
+  row line label (xy position on xz/yz, draggable).
+- Checked: tests (io cache, series, API); headless Chrome on synthetic 3 × 512 × 1024² in two local stores: open,
+  time, slices, layout ~0.3 s each, 3D render 2.8–3.4 s, no console errors. Not tried over SFTP or on real data.
+- User OK 2026-12-09. Open: speed over the NAS (full-resolution tiles read 16 chunks each; cache size); no
+  crosshair on xy for x/y; D14 public API addition (`cache`, `ChunkCache`) awaits explicit OK.
 
 ### [ ] 5.12 Time series (user step 5; main goal: temporal changes)
 - Reconstruct every tomogram of a series with the same settings; time slider in the viewer; no averaging over time.
@@ -496,6 +585,9 @@ Second round (2026-12-04/05, user: BUILD):
 | D12 | Test targets: NAS host/folder, S3 provider (AWS/MinIO/Synology/…) and bucket | 2.1 | User provides |
 
 ## Decisions log
+
+- 2026-12-06: Volumes stored as OME-Zarr (Zarr v2), uint16 + scale/offset, 128³ chunks, Blosc zstd, ½–⅛ levels;
+  written by our own code on numcodecs (zarr-python 3 needs Python ≥ 3.11). Synology now, S3 when permitted.
 
 - 2026-10-23: Same repo, new branch, `pd_xray` name. Legacy code is reference only.
 - 2026-10-23: Five pip packages in the `pd_xray` namespace. Heavy dependencies are optional extras.
@@ -605,3 +697,7 @@ Second round (2026-12-04/05, user: BUILD):
   `pd_xray.tomo` imports CIL lazily with an "install with conda" error. No server/UI reconstruction. Dry-run solve
   kept all our pins (numpy 1.26.4, scipy 1.15.2, h5py 3.16.0, scikit-image 0.25.2); it picked cuda-version 13.5 on
   driver 580 (CUDA 13.0): untested, pin `cuda-version=13.0` if ASTRA fails.
+- 2026-12-06: D14 volume viewer in our frontend (user), reusing the dataset/tile machinery: each plane is a dataset
+  (`VolumePlane`); stored OME-Zarr levels replace the server's halving for them. Chunk cache through an optional
+  `cache` argument (public API addition in `pd_xray.io.omezarr`, `ChunkCache`). New `pd_xray.tomo.volumes`. 3D:
+  server-rendered cut-away (no new frontend dependency); interactive 3D (vtk.js) later if wanted.

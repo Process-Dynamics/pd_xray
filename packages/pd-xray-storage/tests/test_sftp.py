@@ -104,6 +104,11 @@ def test_root(server: _Sftp) -> None:
     with _storage(server, root="/scans") as storage:
         assert [e.path for e in storage.list()] == ["0042"]
         assert storage.stat("0042/a.bin").size == 1 << 20
+    with (
+        _storage(server, root="/volume1/scans") as storage,  # Synology: shares are at "/"
+        pytest.raises(FileNotFoundError, match=r"'/volume1/scans' doesn't exist.*Folders at '/': .*scans"),
+    ):
+        storage.check()
 
 
 def test_errors(server: _Sftp) -> None:
@@ -199,3 +204,48 @@ def test_datasets_open_lazily_over_sftp(server: _Sftp) -> None:
                 np.testing.assert_array_equal(ds[30], data[30])
                 np.testing.assert_array_equal(ds[1:3, 10], data[1:3, 10])
             assert sum(reads) < data.nbytes / 3, name  # 3 frames, metadata, 256 KB blocks: not the whole file
+
+
+def test_beamline_tomogram_over_sftp(server: _Sftp, beamline_tomogram: Any) -> None:
+    """The Synology case: a per-tomogram file of virtual datasets opens with its sources read over SFTP."""
+    h5py = pytest.importorskip("h5py")
+    pytest.importorskip("pd_xray.tomo")
+    import numpy as np
+
+    from pd_xray.tomo import open_tomo_scan
+
+    path = beamline_tomogram(server.root)
+    with h5py.File(server.root / path, "r") as local:  # HDF5's own reading: sources found on disk
+        data, theta = local["exchange/data"][()], local["exchange/theta"][()]
+    with _storage(server) as storage, open_tomo_scan(path, storage=storage) as scan:
+        np.testing.assert_array_equal(scan.projections[:], data)
+        np.testing.assert_array_equal(scan.projections[:, 4], data[:, 4])  # a sinogram row
+        assert scan.darks is not None and scan.flats is not None
+        assert scan.darks.shape[0] == 2 and int(scan.flats[2, 0, 0]) == 3000
+        assert scan.angles is not None and scan.angles.tolist() == theta.tolist()
+
+
+def test_omezarr_volume_over_sftp(server: _Sftp) -> None:
+    """The Synology case: write a quantised OME-Zarr volume slab by slab over SFTP, read it back lazily."""
+    pytest.importorskip("numcodecs")
+    import numpy as np
+
+    from pd_xray.io.omezarr import OmeZarrWriter, open_omezarr
+
+    data = np.random.default_rng(0).normal(0, 1, (40, 48, 56)).astype(np.float32)
+    with _storage(server) as storage:
+        with OmeZarrWriter("recon/v.zarr", (1, *data.shape), 1.1, (-6, 6), storage=storage, chunk=16, levels=1) as w:
+            for z0 in range(0, 40, 16):
+                w.write(0, data[z0 : z0 + 16])
+            w.finish(0)
+        with open_omezarr("recon/v.zarr", storage=storage) as volume:
+            np.testing.assert_allclose(volume.values(volume[0, :, 20]), data[:, 20], atol=12 / 65535)
+    assert not list((server.root / "recon" / "v.zarr").rglob("*.pd-xray-part"))  # no partial files left
+
+
+def test_free_space(server: _Sftp) -> None:
+    import shutil
+
+    with _storage(server) as storage:
+        free = storage.free_space("not/yet/made")  # nearest existing parent
+    assert free is None or abs(free - shutil.disk_usage(server.root).free) < 1e9

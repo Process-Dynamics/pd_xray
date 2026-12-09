@@ -188,12 +188,30 @@ convert(corrected, "out/absorption.tif", frames=0)                       # one t
 A file can hold no data itself: its dataset is an HDF5 *virtual dataset* pointing at other files (e.g.
 `./_device_data/GigaFRoST/…_prj.h5`). HDF5 looks for those next to the file, and reads parts it can't find as 0
 **without an error**. `pd_xray.tomo` therefore checks first and raises `TomoLayoutError` naming the missing files.
-Virtual datasets only work on a disk or a mounted folder (NFS), not through a NAS/S3 connection. In io:
-`missing_virtual_sources(h5_dataset, file_path)`.
+In io: `missing_virtual_sources(h5_dataset, file_path)`.
+
+Through a NAS/S3 connection (`storage=`), HDF5 can't find the sources itself (and crashes on nested ones), so
+`pd_xray.io.virtual.VirtualDataset` opens them from the same storage, also nested ones (TOMCAT: tomogram file →
+`_prj.h5` → one `_prjN.h5` per writer, frames interleaved). Missing sources raise `VirtualSourceError`.
 
 ## 7. Files on the NAS or S3
 
-Every function takes `storage=` (paths are then in that storage); only the bytes needed are fetched:
+Every function takes `storage=` (paths are then in that storage); only the bytes needed are fetched. One tomogram
+file (virtual datasets, see above):
+
+```python
+from pd_xray.storage import S3Storage, SFTPStorage, LocalStorage, copy
+
+nas = SFTPStorage("nas.lab", "alice", root="/volume1/xray")  # SSH key/agent, or password=
+with open_tomo_scan("tomcat/raw/067_…/067_….h5", storage=nas) as scan:
+    sino = scan.projections[:, 1030]  # reads only that row of every frame
+
+# Writing to S3: HDF5 writes locally, then copy (multipart, resumable, size-checked).
+s3 = S3Storage("bucket", endpoint_url="https://s3.lab", profile="lab")
+copy(LocalStorage("/data1/recon"), "067_….h5", s3, "recon/067_….h5", verify=True)
+```
+
+Projections spread over files (time series):
 
 ```python
 from pd_xray.storage import SFTPStorage
@@ -292,7 +310,8 @@ with open_tomo_scan("scan_tomo.h5") as scan:          # one tomogram; for a seri
   volume (slab or whole) with views; `SAVE_*` flags for slice TIFF, volume HDF5/TIFF, JSON summary.
 - **Sweep notebook:** `examples/pd-xray-tomo/reconstruction_sweep.ipynb` tests cleaning and reconstruction choices on
   ~97 rows around one row: bad frames/pixels and zingers, flux normalisation, Paganin, rings, wide stripes and the
-  central disc (algotom, radial background; dev env only), padding, FBP/SIRT/TV, slice denoising; metrics (noise,
+  central disc (algotom, radial background; dev env only), padding and sample crop (CIL `Padder`, `Slicer`,
+  a sample-only `ImageGeometry` from `SAMPLE_DIAMETER_MM` + centre), FBP/SIRT/TV, slice denoising; metrics (noise,
   CNR, edge σ, rings inner/outer, central bump, time), a CNR vs sharpness plot per stage, and full-slice + polar
   views (WORK_PLAN 5.7).
 - **Scripts:** `examples/pd-xray-tomo/reconstruct.py file.h5 --angle-unit degree --centre auto --only-centre`, then
@@ -326,9 +345,40 @@ Output: `/data1/bozkurt/tomcat/recon/067_Al5CuFeSi_01_RT_LQ_paganin3.h5`, 2016³
 Remaining artefacts: thin streak on the rotation axis (whole height), weak horizontal texture. Open: Paganin 3 vs
 5 px, algotom stripe removal (halves inner rings, ~5 % CNR cost).
 
+### Series reconstruction from a config file (overnight runs)
+
+`pd-xray-tomo reconstruct` runs the notebook's steps for many tomograms of one raw scan and writes one OME-Zarr store
+(time axis = the chosen tomograms; see io docs "Volumes as OME-Zarr") plus preview TIFFs. Install with
+`pip install "./packages/pd-xray-tomo[pipeline]"` (CIL from conda as above).
+
+```bash
+cp examples/pd-xray-tomo/reconstruct_series.yaml my_run.yaml     # edit: storage, paths, P, time steps, values
+pd-xray-tomo reconstruct my_run.yaml --dry-run                   # checks, size vs free space, time estimate
+tmux new -s recon                                                # survives logging out
+pd-xray-tomo reconstruct my_run.yaml --log my_run.log            # asks for the NAS password, then runs
+```
+
+- Every value that changes the data must be in the file (no silent defaults). `time_steps`: "all", "4", "0,3,9",
+  "start:step:stop" (stop included; 0 = projections 0…P−1). `projections_used` counts within each tomogram.
+- Darks/flats elsewhere (series): `dark_files` / `flat_files` = a file, a folder (all its .h5, natural order) or a
+  list; dataset name as in the scan file unless `dark_dataset` / `flat_dataset` is set. `*_frames` count over all.
+- Stopped or crashed? Run the same command again: finished tomograms are kept (`resume: true`).
+- A store keeps the tomograms it was made with. Other `time_steps` → new `zarr_path` (else the run stops, nothing is
+  changed). `overwrite: true` replaces the store. The dry run's "Existing:" line says what happens.
+- Per tomogram: row bands and the centre (mirror) are found again unless `centre_offset` is set; the value range is
+  fixed for the series (measured on the first tomogram unless `value_range` is set; clipped voxels are logged).
+- Previews in `<zarr_path>_previews/`: `tNNNN_xy_zZZZZ.tif` (¼, ½, ¾ height), `_xz_`, `_yz_` (float32, µm scale,
+  NaN outside the sample cylinder; Fiji), `tNNNN_3d.tif` (cut-away view, RGB).
+- Python: `SeriesConfig.from_dict(...)`, `plan_series(config, source, destination)`, `reconstruct_series(...)`.
+
 ### Viewing volumes (napari, Fiji)
 
-A 2016³ float32 volume is 33 GB, stored one slice per chunk: xy slices are fast, side views read the whole file.
+Reconstructed series (`.zarr`): web app, Volumes page ([web app](web_app.md#volumes)). In Python:
+`pd_xray.tomo.volumes.open_volume_series([a.zarr, b.zarr], storage)` → `.read(t, level, z, y, x)` (float32, 1/pixel),
+`.tomograms`, `.info(t)`.
+
+HDF5 volumes from the single-tomogram scripts: a 2016³ float32 volume is 33 GB, stored one slice per chunk: xy slices
+are fast, side views read the whole file.
 Planned: full-resolution volumes in 3D chunks (WORK_PLAN 5.8). User: keep full resolution; reduce only when the
 science allows. Binned copies (mean of f³ blocks) are a quick look only:
 
@@ -339,7 +389,7 @@ python examples/pd-xray-tomo/view_volumes.py vol_bin4.h5 --3d                   
 python examples/pd-xray-tomo/view_volumes.py vol.h5 --crop 900:1100,400:1600,400:1600 --pixel-um 1.1
 ```
 
-- **napari** (in `pd-xray-dev`): layers are read lazily; one shared contrast (0.5–99.8 percentiles of the first
+- **napari** (no longer in `pd-xray-dev`, removed 2026-12-06: it needs zarr 3; install it separately): layers are read lazily; one shared contrast (0.5–99.8 percentiles of the first
   volume, or `--contrast lo hi`) so variants compare fairly; µm scale from `voxel_size_um`; `--labels` overlays a
   segmentation. In the viewer: "Roll dimensions"/"Transpose" for xz/yz, "Toggle 2D/3D", rendering mip/iso.
 - **Remote workstation:** napari needs OpenGL; over `ssh -X` it opens but is too slow to use (tested). Copy the bin-4/bin-2 files to your

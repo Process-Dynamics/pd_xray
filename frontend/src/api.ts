@@ -76,6 +76,27 @@ export interface OpenOptions {
   tomo_correction?: TomoCorrection & { source: string };
   /** The sinograms of the tomography dataset `source` (frame axes time, row; image angle × x). */
   tomo_sinograms?: { source: string };
+  /** One plane of the reconstructed volume `id` (POST /api/volumes). */
+  volume?: { paths: string[]; plane: Plane; id: string };
+}
+
+/** Plane of a reconstructed volume: xy (across z), xz (across y), yz (across x). */
+export type Plane = "xy" | "xz" | "yz";
+export const PLANES: Plane[] = ["xy", "xz", "yz"];
+
+/** A reconstructed series (POST /api/volumes): finished tomograms of one or more stores, by tomogram number. Each
+ * plane is a dataset with frame axes (time, slice); its metadata names the image axes (e.g. xz: z rows, x columns). */
+export interface VolumeInfo {
+  id: string;
+  paths: string[];
+  shape: number[]; // time, z, y, x
+  tomograms: number[];
+  levels: number;
+  voxel_size_um: number;
+  /** Per time step: what the reconstruction recorded (centre_offset_px, clipped_voxels, seconds, …), store,
+   * value_range. */
+  steps: ({ tomogram: number; store: string; value_range: [number, number] } & Record<string, unknown>)[];
+  planes: Record<Plane, DatasetInfo>;
 }
 
 /** Dark or flat frames for tomography: every frame of the 3D `dataset` in each file (on the scans' connection). */
@@ -421,7 +442,42 @@ export const api = {
     request<{ path: string }>("POST", "/api/pipelines", { path, steps, dataset_id: datasetId, overwrite }),
   run: (body: RunRequest) => request<Job>("POST", "/api/jobs/run", body),
   cancelJob: (id: string) => request<Job>("POST", `/api/jobs/${id}/cancel`),
+  /** Reconstructed stores (.zarr folders) as one time series, with its three planes as datasets. */
+  openVolume: (paths: string[], connection?: string) =>
+    request<VolumeInfo>("POST", "/api/volumes", { paths, connection }),
+  volume: (id: string) => request<VolumeInfo>("GET", `/api/volumes/${id}`),
+  closeVolume: (id: string) => request<void>("DELETE", `/api/volumes/${id}`),
 };
+
+/** 3D cut-away view of one time step (rendered by the server, seconds the first time). */
+export interface CutawayView {
+  time: number;
+  vmin: number;
+  vmax: number;
+  elevation: number;
+  azimuth: number;
+  size: number;
+}
+
+export function cutawayUrl(volumeId: string, view: CutawayView): string {
+  return `/api/volumes/${volumeId}/cutaway.png?${query({ ...view })}`;
+}
+
+/** The 3D cut-away image; errors carry the server's message. */
+export async function fetchCutaway(volumeId: string, view: CutawayView): Promise<Blob> {
+  let response: Response;
+  try {
+    response = await fetch(cutawayUrl(volumeId, view));
+  } catch {
+    throw new ApiError("Can't reach the server. Is `pd-xray serve` running?");
+  }
+  if (!response.ok) {
+    const body = (await response.json().catch(() => ({}))) as { detail?: unknown };
+    const detail = typeof body.detail === "string" ? body.detail : `${response.status} ${response.statusText}`;
+    throw new ApiError(detail, response.status);
+  }
+  return response.blob();
+}
 
 /** Frame index in URL form: "12", "3,40", or "-" for a single-frame dataset. */
 export function frameKey(frame: number[]): string {

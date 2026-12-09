@@ -8,6 +8,7 @@ Start it with `pd-xray serve --root /path/to/data` (see [Installation](installat
 - **Radiography** (`/radiography`): everything below. Three columns: the file browser (left), the viewer (middle)
   and the panels (right).
 - **Tomography** (`/tomography`): raw scans, one HDF5 file per time step. See [Tomography](#tomography) below.
+- **Volumes** (`/volumes`): reconstructed series (`.zarr` from `pd-xray-tomo reconstruct`). See [Volumes](#volumes).
 - **File contents** (`/contents`; old `/hdf5` links redirect): click a file (local or on a connection) to see what is
   inside it. Nothing is visualised.
   - **HDF5**: groups, datasets (shape, type, chunks, compression, size in the file), links, every attribute, the
@@ -207,3 +208,23 @@ server keeps running; its terminal shows where it crashed. Frames read later run
   it as the file says, on a disk or mounted folder; missing ones give an error naming them (not a silent 0).
 - Every time step must have the same number and size of projections as the first; a different one gives an error
   when you go to it.
+
+## Volumes
+
+- **Open**: tick one or more `.zarr` stores (🧊; same folder, local or on a connection) and press Open, or click one.
+  Their finished tomograms form one series ordered by tomogram number (e.g. two runs with different time steps). A
+  tomogram in two stores, or stores of different size or voxel size, give an error.
+- **Layout** (right): All (xy, xz, yz and 3D, 2 × 2), or one of xy / xz / yz / 3D large.
+- **Sliders**: one per plane (z for xy, y for xz, x for yz; position in µm) and one **time** slider for all views.
+  Arrow keys move the focused slider. On xz and yz a yellow line marks the xy slice; drag it to move it.
+- **Reading**: tiles come from the stored levels (½, ¼, ⅛), so the whole slice shows from few chunks; full resolution
+  is read only for the tiles on screen when zoomed in. Decoded chunks stay in the server cache (`--cache-gb`): the
+  next slices in the same 128-voxel block are fast. A larger cache helps on a workstation (e.g. `--cache-gb 16`).
+- **Contrast**: one for all views (values in 1/pixel). Auto, the histogram and the frame range use the ⅛ level of the
+  xy slice (fast; averaging narrows the range a little).
+- **3D**: press **Render** for the cut-away view of the current tomogram with the current contrast and angles
+  (elevation, azimuth). Rendered by the server from a small level (~3–6 s, then cached). Changed settings are marked;
+  render again.
+- **Info** (right): stores, size, tomograms; per tomogram the store, centre offset, clipped voxels, angles, time taken
+  and stored value range (recorded by the reconstruction).
+
