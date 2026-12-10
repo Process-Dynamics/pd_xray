@@ -52,3 +52,53 @@ def test_series_errors(tmp_path: Path) -> None:
         open_volume_series([tmp_path / "c.zarr"])
     with pytest.raises(PdXrayError, match="No OME-Zarr volume"):
         open_volume_series([tmp_path / "missing.zarr"])
+
+
+def test_labels_across_stores(tmp_path: Path) -> None:
+    from pd_xray.io.omezarr import LabelClass, open_labels
+    from pd_xray.tomo.labels import SeriesLabels
+
+    store(tmp_path / "a.zarr", [0, 4, 8], done=[0, 1, 2])
+    store(tmp_path / "b.zarr", [2, 6, 10], done=[0, 1])  # 10 unfinished: not in the series
+    classes = [LabelClass(1, "Al", (0, 0, 255, 128)), LabelClass(2, "IMC", (255, 0, 0, 128))]
+    mask = np.zeros(SHAPE[1:], np.uint8)
+    mask[3:9, 4:20] = 2
+    with open_volume_series([tmp_path / "a.zarr", tmp_path / "b.zarr"]) as series:  # tomograms 0, 2, 4, 6, 8
+        labels = SeriesLabels(series)
+        assert labels.classes == [] and labels.labelled == []
+        assert not (tmp_path / "a.zarr" / "labels").exists()  # nothing written by opening
+        labels.set_classes(classes)
+        labels.write_slice(1, 5, mask)  # tomogram 2: store b, its time step 0
+        labels.write_slice(4, 0, mask)  # tomogram 8: store a, time step 2
+        assert labels.labelled == [(1, 5), (4, 0)]
+        np.testing.assert_array_equal(open_labels(tmp_path / "b.zarr").read_slice(0, 5), mask)
+        assert open_labels(tmp_path / "a.zarr").labelled == [(2, 0)]
+        again = SeriesLabels(series)
+        assert again.classes == classes and again.labelled == [(1, 5), (4, 0)]
+        np.testing.assert_array_equal(again.read_slice(4, 0), mask)
+        assert again.read_slice(0, 0) is None
+        again.clear_slice(1, 5)
+        assert again.labelled == [(4, 0)]
+
+
+def test_remove_class_across_stores(tmp_path: Path) -> None:
+    from pd_xray.io.omezarr import LabelClass, open_labels
+    from pd_xray.tomo.labels import SeriesLabels
+
+    store(tmp_path / "a.zarr", [0, 4], done=[0, 1])
+    store(tmp_path / "b.zarr", [2], done=[0])
+    classes = [LabelClass(1, "Al", (0, 0, 255, 128)), LabelClass(2, "IMC", (255, 0, 0, 128))]
+    mask = np.zeros(SHAPE[1:], np.uint8)
+    mask[:5] = 1
+    mask[5:9] = 2
+    with open_volume_series([tmp_path / "a.zarr", tmp_path / "b.zarr"]) as series:  # tomograms 0, 2, 4
+        labels = SeriesLabels(series)
+        labels.set_classes(classes)
+        labels.write_slice(0, 3, mask)  # store a
+        labels.write_slice(1, 4, mask)  # store b
+        assert labels.remove_class(2, replace_with=1) == 2
+        assert labels.classes == classes[:1]
+        for path, (t, z) in ((tmp_path / "a.zarr", (0, 3)), (tmp_path / "b.zarr", (0, 4))):
+            saved = open_labels(path)
+            assert saved.classes == classes[:1]
+            np.testing.assert_array_equal(saved.read_slice(t, z), np.where(mask == 2, 1, mask))

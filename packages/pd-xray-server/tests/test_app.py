@@ -735,3 +735,74 @@ def test_volume_planes_and_cutaway(client: TestClient, root: Path) -> None:
     assert client.get(f"/api/datasets/{planes['xy']['id']}").status_code == 404
     clash = client.post("/api/volumes", json={"paths": [str(root / "a.zarr"), str(root / "a.zarr")]})
     assert clash.status_code == 400 and "Tomogram 0 is in" in clash.json()["detail"]
+
+
+def test_volume_labels(client: TestClient, root: Path) -> None:
+    """Classes and slice masks saved into the stores (gzip both ways), reopened; magic wand region."""
+    import gzip
+
+    from pd_xray.io.omezarr import OmeZarrWriter, open_labels
+
+    image = np.zeros((6, 30, 40), np.float32)
+    image[:, 5:15, 10:30] = 0.3  # a bright block in every slice
+    for name, tomograms in (("a.zarr", [0, 2]), ("b.zarr", [1])):
+        with OmeZarrWriter(root / name, (len(tomograms), *image.shape), 1.1, (0.0, 0.5), levels=1, chunk=16,
+                           attributes={"tomograms": tomograms}) as w:  # fmt: skip
+            for t in range(len(tomograms)):
+                w.write(t, image)
+                w.finish(t)
+    volume = client.post("/api/volumes", json={"paths": [str(root / "a.zarr"), str(root / "b.zarr")]}).json()
+    base = f"/api/volumes/{volume['id']}/labels/manual"
+    assert client.get(base).json() == {"name": "manual", "classes": [], "labelled": []}
+    assert client.get(f"{base}/1/2").status_code == 204
+    classes = [{"index": 1, "name": "Al", "colour": [0, 0, 255, 128], "locked": False},
+               {"index": 2, "name": "IMC", "colour": [255, 0, 0, 128], "locked": True}]  # fmt: skip
+    assert client.put(f"{base}/classes", json={"classes": classes}).json()["classes"] == classes
+
+    region = client.get(f"/api/volumes/{volume['id']}/region",
+                        params={"time": 1, "z": 2, "row": 8, "column": 12, "tolerance": 0.01})  # fmt: skip
+    mask = np.frombuffer(region.content, np.uint8).reshape(30, 40) * 2  # the block, as IMC
+    assert mask.sum() == 2 * 10 * 20 and mask[5:15, 10:30].all()
+
+    saved = client.put(
+        f"{base}/1/2", content=gzip.compress(mask.tobytes()), headers={"Content-Type": "application/gzip"}
+    )
+    assert saved.json()["labelled"] == [[1, 2]]
+    np.testing.assert_array_equal(open_labels(root / "b.zarr").read_slice(0, 2), mask)  # tomogram 1 is in b.zarr
+    back = client.get(f"{base}/1/2")
+    assert back.headers["content-encoding"] == "gzip"
+    np.testing.assert_array_equal(np.frombuffer(back.content, np.uint8).reshape(30, 40), mask)
+
+    wrong = client.put(f"{base}/1/3", content=gzip.compress(mask.tobytes()[:-1]))
+    assert wrong.status_code == 400 and "30 x 40" in wrong.json()["detail"]
+    assert client.put(f"{base}/1/3", content=b"not gzip").status_code == 400
+    unknown = client.put(f"{base}/1/3", content=gzip.compress((mask + 1).tobytes()))
+    assert unknown.status_code == 400 and "no class" in unknown.json()["detail"]
+    assert client.put(f"{base}/classes", json={"classes": classes[:1]}).status_code == 400  # IMC is in use
+    client.put(f"{base}/classes", json={"classes": [*classes, {"index": 3, "name": "x", "colour": [1, 2, 3, 255]}]})
+    removed = client.delete(f"{base}/classes/3").json()
+    assert removed["changed"] == 0 and [c["index"] for c in removed["classes"]] == [1, 2]
+    assert client.delete(f"{base}/classes/2", params={"replace_with": 9}).status_code == 400
+
+    vid = volume["id"]
+    thresholds = client.post(f"/api/volumes/{vid}/thresholds", json={"time": 1, "z": 2, "bands": 2}).json()[
+        "thresholds"
+    ]
+    assert len(thresholds) == 1 and 0 < thresholds[0] < 0.3
+    bands = client.post(f"/api/volumes/{vid}/bands", json={"time": 1, "z": 2, "thresholds": thresholds, "sigma": 1})
+    bands_array = np.frombuffer(bands.content, np.uint8).reshape(30, 40)
+    assert bands_array[10, 20] == 1 and bands_array[25, 5] == 0
+    speck = mask.copy()
+    speck[25, 35] = 1
+    cleaned = client.post(f"/api/volumes/{vid}/clean", params={"operation": "remove_small", "size": 4},
+                          content=gzip.compress(speck.tobytes()))  # fmt: skip
+    np.testing.assert_array_equal(np.frombuffer(cleaned.content, np.uint8).reshape(30, 40), mask)
+    bad = client.post(f"/api/volumes/{vid}/clean", params={"operation": "blur", "size": 4}, content=b"")
+    assert bad.status_code == 422
+
+    client.delete(f"/api/volumes/{volume['id']}")  # a new session sees what was saved
+    again = client.post("/api/volumes", json={"paths": [str(root / "a.zarr"), str(root / "b.zarr")]}).json()
+    base = f"/api/volumes/{again['id']}/labels/manual"
+    assert client.get(base).json()["labelled"] == [[1, 2]]
+    assert client.delete(f"{base}/1/2").json()["labelled"] == []
+    assert client.get(f"{base}/1/2").status_code == 204

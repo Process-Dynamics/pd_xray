@@ -24,8 +24,10 @@ pd-xray serve --root /path/to/your/data  # opens http://127.0.0.1:8000 in your b
 Next time, only the last two lines. Stop the server with Ctrl-C. To update to a new release:
 [installation](docs/installation.md#updating).
 
-The entrance page has two cards: **Radiography** (the steps below) and **Tomography** (raw HDF5 projections cut into tomograms, flat/dark correction; see the [guide](docs/web_app.md#tomography)). The
-top bar switches between them.
+The entrance page has a card per page: **Radiography** (the steps below), **Tomography** (raw HDF5 projections cut into
+tomograms, flat/dark correction; see the [guide](docs/web_app.md#tomography)), **Labelling** (segmentation labels on
+reconstructed volumes, saved into the `.zarr` stores; see [Labelling](docs/web_app.md#labelling)) and **File
+contents**. Reconstructed series are viewed on the **Volumes** page. The top bar switches between pages.
 
 1. **Open data**: the left panel lists the folders you gave with `--root`. Click a file. For an HDF5 file with several
    datasets, pick one. A folder of numbered single images (`scan_0001.tif`, …) shows as one `▦` entry.

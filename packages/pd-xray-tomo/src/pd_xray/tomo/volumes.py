@@ -104,6 +104,13 @@ class VolumeSeries:
         values: NDArray[np.float32] = store.values(store[self._steps[t].t, z, y, x])
         return values
 
+    def location(self, t: int) -> tuple[str, int]:
+        """The store holding time step `t`, and the time step's index in that store."""
+        if not 0 <= t < self.shape[0]:
+            raise PdXrayError(f"Time step {t} is out of range for {self.shape[0]} tomograms.")
+        step = self._steps[t]
+        return self.paths[step.store], step.t
+
     def info(self, t: int) -> dict[str, Any]:
         """What was recorded with time step `t` (tomogram, centre offset, clipped voxels, …) and its store."""
         step = self._steps[t]

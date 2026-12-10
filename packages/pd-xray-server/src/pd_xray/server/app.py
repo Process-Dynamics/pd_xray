@@ -10,6 +10,7 @@ import json
 import logging
 import re
 import threading
+import zlib
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from dataclasses import asdict, replace
@@ -22,12 +23,23 @@ from fastapi.responses import JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from numpy.typing import NDArray
 from pydantic import BaseModel
+from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException
 from starlette.types import Scope
 
 from pd_xray.core import CancelToken, OperationCancelledError, PdXrayError, Progress, ProgressCallback
 from pd_xray.io import compute_value_range, read_text, supported_extensions
-from pd_xray.processing import OPERATIONS, Pipeline, tone_map
+from pd_xray.io.omezarr import LabelClass
+from pd_xray.processing import (
+    OPERATIONS,
+    CleanOperation,
+    Pipeline,
+    clean_labels,
+    intensity_bands,
+    otsu_thresholds,
+    similar_region,
+    tone_map,
+)
 from pd_xray.server import isolated
 from pd_xray.server.colormaps import COLORMAPS
 from pd_xray.server.connections import BROWSER_COOKIE, ConnectionStore, list_remote, new_browser_id
@@ -40,6 +52,7 @@ from pd_xray.server.runs import PIPELINE_EXTENSIONS, check_run, run_pipeline, sa
 from pd_xray.server.settings import Settings
 from pd_xray.storage import HostKeyError, LocalStorage, Storage, copy, join_path, normalise_path
 from pd_xray.tomo import OUTPUTS, Output, TomoLayout, TomoSeries
+from pd_xray.tomo.labels import SeriesLabels
 
 logger = logging.getLogger(__name__)
 
@@ -81,6 +94,69 @@ class VolumeOpenRequest(BaseModel):
 
     paths: list[str]
     connection: str | None = None
+
+
+class LabelClassModel(BaseModel):
+    """One segmentation class (see `pd_xray.io.omezarr.LabelClass`); `colour` is (red, green, blue, alpha)."""
+
+    index: int
+    name: str
+    colour: list[int]
+    locked: bool = False
+
+
+class LabelClassesRequest(BaseModel):
+    """Body of PUT …/labels/{name}/classes: every class of the label set, in order."""
+
+    classes: list[LabelClassModel]
+
+
+def _labels_info(labels: SeriesLabels) -> dict[str, Any]:
+    return {
+        "name": labels.name,
+        "classes": [{**asdict(c), "colour": list(c.colour)} for c in labels.classes],
+        "labelled": [list(s) for s in labels.labelled],
+    }
+
+
+class SliceRequest(BaseModel):
+    """An xy slice of an open volume (series time step, z) and the blur used for pre-annotation (pixels)."""
+
+    time: int
+    z: int
+    sigma: float = 0.0
+
+
+class ThresholdsRequest(SliceRequest):
+    """Body of POST …/thresholds: Otsu thresholds for `bands` intensity bands."""
+
+    bands: int = 2
+
+
+class BandsRequest(SliceRequest):
+    """Body of POST …/bands: each pixel's band for these increasing thresholds."""
+
+    thresholds: list[float]
+
+
+def _gunzip_mask(body: bytes, height: int, width: int) -> NDArray[np.uint8]:
+    """A (height, width) uint8 mask from gzip-compressed row-major bytes (never decompresses more than one mask)."""
+    try:
+        unzip = zlib.decompressobj(16 + zlib.MAX_WBITS)
+        raw = unzip.decompress(body, height * width + 1)
+    except zlib.error:
+        raise PdXrayError("The mask isn't valid gzip data.") from None
+    if len(raw) != height * width or unzip.unconsumed_tail or not unzip.eof:
+        raise PdXrayError(f"The mask must be {height} x {width} bytes, gzip-compressed.")
+    return np.frombuffer(raw, np.uint8).reshape(height, width)
+
+
+def _gzip_response(data: NDArray[np.uint8]) -> Response:
+    """Raw uint8 bytes, gzip-compressed on the way (masks shrink to a few KB; the browser decompresses)."""
+    compressor = zlib.compressobj(1, zlib.DEFLATED, 16 + zlib.MAX_WBITS)
+    body = compressor.compress(np.ascontiguousarray(data).tobytes()) + compressor.flush()
+    headers = {"Content-Encoding": "gzip", "Cache-Control": "no-store"}
+    return Response(body, media_type="application/octet-stream", headers=headers)
 
 
 class TomoLayoutModel(BaseModel):
@@ -511,6 +587,99 @@ def create_app(settings: Settings) -> FastAPI:
         (from a small stored level; takes seconds the first time)."""
         content = store.cutaway(volume_id, time, vmin, vmax, elevation, azimuth, size, fmt)
         return Response(content, media_type=MEDIA_TYPES[fmt], headers={"Cache-Control": "private, max-age=3600"})
+
+    @app.get("/api/volumes/{volume_id}/labels/{name}")
+    def get_labels(volume_id: str, name: str) -> dict[str, Any]:
+        """Label set `name` of an open volume: classes and saved (time step, z) slices (empty if none yet)."""
+        return _labels_info(store.labels(volume_id, name))
+
+    @app.put("/api/volumes/{volume_id}/labels/{name}/classes")
+    def set_label_classes(volume_id: str, name: str, request: LabelClassesRequest) -> dict[str, Any]:
+        """Replace the classes (written to every store of the volume)."""
+        labels = store.labels(volume_id, name)
+        if any(len(c.colour) != 4 for c in request.classes):
+            raise PdXrayError("Class colours are [red, green, blue, alpha].")
+        classes = [LabelClass(c.index, c.name, (c.colour[0], c.colour[1], c.colour[2], c.colour[3]), c.locked)
+                   for c in request.classes]  # fmt: skip
+        labels.set_classes(classes)
+        return _labels_info(labels)
+
+    @app.delete("/api/volumes/{volume_id}/labels/{name}/classes/{index}")
+    def remove_label_class(volume_id: str, name: str, index: int, replace_with: int = 0) -> dict[str, Any]:
+        """Remove a class in every store: its pixels in saved slices become `replace_with` (0: not labelled, or
+        another class). `changed`: saved slices rewritten."""
+        labels = store.labels(volume_id, name)
+        changed = labels.remove_class(index, replace_with)
+        return {**_labels_info(labels), "changed": changed}
+
+    @app.get("/api/volumes/{volume_id}/labels/{name}/{time}/{z}")
+    def read_label_slice(volume_id: str, name: str, time: int, z: int) -> Response:
+        """The saved mask of xy slice `z` of time step `time`: (y, x) uint8 bytes, row by row (gzip). 204: not
+        labelled."""
+        mask = store.labels(volume_id, name).read_slice(time, z)
+        return Response(status_code=204) if mask is None else _gzip_response(mask)
+
+    @app.put("/api/volumes/{volume_id}/labels/{name}/{time}/{z}")
+    async def write_label_slice(volume_id: str, name: str, time: int, z: int, http: Request) -> dict[str, Any]:
+        """Save the mask of a slice: body = (y, x) uint8 bytes row by row, gzip-compressed."""
+        labels = store.labels(volume_id, name)
+        height, width = labels.series.shape[2:]
+        body = await http.body()
+
+        def save() -> dict[str, Any]:
+            labels.write_slice(time, z, _gunzip_mask(body, height, width))
+            return _labels_info(labels)
+
+        return await run_in_threadpool(save)
+
+    @app.delete("/api/volumes/{volume_id}/labels/{name}/{time}/{z}")
+    def clear_label_slice(volume_id: str, name: str, time: int, z: int) -> dict[str, Any]:
+        """Forget a saved slice (it reads as not labelled again)."""
+        labels = store.labels(volume_id, name)
+        labels.clear_slice(time, z)
+        return _labels_info(labels)
+
+    @app.get("/api/volumes/{volume_id}/region")
+    def volume_region(volume_id: str, time: int, z: int, row: int, column: int, tolerance: float) -> Response:
+        """Connected pixels of xy slice `z` whose values are within `tolerance` (1/pixel) of pixel (row, column),
+        for the magic wand and flood fill: (y, x) uint8 0/1 bytes (gzip)."""
+        series, _ = store.volume(volume_id)
+        if not 0 <= z < series.shape[1]:
+            raise PdXrayError(f"Slice {z} is outside 0 to {series.shape[1] - 1}.")
+        region = similar_region(series.read(time, 0, z), row, column, tolerance)
+        return _gzip_response(region.view(np.uint8))
+
+    def slice_values(volume_id: str, time: int, z: int) -> NDArray[np.float32]:
+        series, _ = store.volume(volume_id)
+        if not 0 <= z < series.shape[1]:
+            raise PdXrayError(f"Slice {z} is outside 0 to {series.shape[1] - 1}.")
+        return series.read(time, 0, z)
+
+    @app.post("/api/volumes/{volume_id}/thresholds")
+    def volume_thresholds(volume_id: str, request: ThresholdsRequest) -> dict[str, list[float]]:
+        """Otsu thresholds (1/pixel) splitting an xy slice (blurred by `sigma` pixels) into `bands` bands."""
+        values = slice_values(volume_id, request.time, request.z)
+        return {"thresholds": otsu_thresholds(values, request.bands, request.sigma)}
+
+    @app.post("/api/volumes/{volume_id}/bands")
+    def volume_bands(volume_id: str, request: BandsRequest) -> Response:
+        """Band of each pixel of an xy slice (0: up to the first threshold, …; 255: no value): (y, x) uint8 (gzip)."""
+        values = slice_values(volume_id, request.time, request.z)
+        return _gzip_response(intensity_bands(values, request.thresholds, request.sigma))
+
+    @app.post("/api/volumes/{volume_id}/clean")
+    async def volume_clean(
+        volume_id: str, operation: CleanOperation, size: int, http: Request, value: int | None = None
+    ) -> Response:
+        """Tidy a slice mask (body: (y, x) uint8 gzip; see `pd_xray.processing.clean_labels`); returns the result."""
+        series, _ = store.volume(volume_id)
+        height, width = series.shape[2:]
+        body = await http.body()
+
+        def clean() -> Response:
+            return _gzip_response(clean_labels(_gunzip_mask(body, height, width), operation, size, value))
+
+        return await run_in_threadpool(clean)
 
     @app.get("/api/datasets")
     def list_datasets() -> list[dict[str, Any]]:

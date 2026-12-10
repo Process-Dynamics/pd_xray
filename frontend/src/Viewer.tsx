@@ -68,9 +68,11 @@ interface Props {
   onPreview: (view: View, preview: Preview) => void;
   onError: (message: string) => void;
   rowLine?: RowLine | null;
+  /** Called with the OpenSeadragon viewer once created (and null when it is destroyed), e.g. to draw on top. */
+  onViewer?: (viewer: OpenSeadragon.Viewer | null) => void;
 }
 
-export function Viewer({ view, onShown, onLoading, onPreview, onError, rowLine = null }: Props) {
+export function Viewer({ view, onShown, onLoading, onPreview, onError, rowLine = null, onViewer }: Props) {
   const element = useRef<HTMLDivElement>(null);
   const viewer = useRef<OpenSeadragon.Viewer | null>(null);
   const loader = useRef<LatestWins<View> | null>(null);
@@ -81,6 +83,8 @@ export function Viewer({ view, onShown, onLoading, onPreview, onError, rowLine =
   const line = useRef<{ element: HTMLDivElement; label: HTMLSpanElement; placed: boolean } | null>(null);
   const lineState = useRef<RowLine | null>(rowLine);
   lineState.current = rowLine;
+  const viewerCallback = useRef(onViewer);
+  viewerCallback.current = onViewer;
 
   useEffect(() => {
     const osd = OpenSeadragon({
@@ -260,8 +264,10 @@ export function Viewer({ view, onShown, onLoading, onPreview, onError, rowLine =
       },
     });
     line.current = { element: lineElement, label, placed: false };
+    viewerCallback.current?.(osd);
 
     return () => {
+      viewerCallback.current?.(null);
       generation++;
       tracker.destroy();
       line.current = null;

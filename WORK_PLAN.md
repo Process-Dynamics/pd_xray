@@ -3,7 +3,8 @@
 One step at a time, in order. A step is done when it meets "Done" and the user has reviewed it.
 `[ ]` todo · `[~]` in progress · `[x]` done. Resolve a step's open decisions before starting it.
 
-**Current:** session closed 2026-12-09. 5.11 volume viewer (Volumes page: xy/xz/yz + time + 3D cut-away, several
+**Current:** 2026-12-09 (2nd): 5.13a built (fork-safe reading for ML), awaiting review; 5.13c-1 labelling page and 5.13c-2 auto-label built,
+awaiting review (5.13b one store per scan after). Before: session closed 2026-12-09. 5.11 volume viewer (Volumes page: xy/xz/yz + time + 3D cut-away, several
 stores as one series) accepted by the user ("all good"); its open points stay listed. 5.7c series pipeline ran on a
 real series (two stores, user OK); its open points still to review. Awaiting user OK: 5.7c decisions (`[pipeline]`
 extra, `Storage.free_space`, writer `resume`/`finish(info)`) and D14. Next step: the user chooses (5.8, 5.12, …). 5.7b OME-Zarr on Synology tested by the user (OK). 5.7a built 2026-12-05. Before: 5.7 reconstruction quality: library preprocessing (`Corrections`) + mirror centre + first full corrected volume built 2026-12-04, central-disc artefact diagnosed, awaiting user review; 5.5 + 5.6 single-tomogram reconstruction (CIL) checked by the user on real data; 5.4 sinogram view built, awaiting review. 5.3a (package split, `pd-xray-tomo`) done (user OK), tomography guide written; 5.3 (flat/dark correction) accepted; 5.2e (tomograms across files) reviewed, 5.2d (File contents page), 5.2c (angles from another file), 5.2b (survive HDF5 crashes) and 5.2a (HDF5 contents page) built, awaiting review; 5.2 (open tomography scans) awaits the real files. Before that, 1.9: v0.2.0 (adds 4.0 VTK → HDF5) being released; v0.1.0 out. README/docs rewritten for users.
@@ -515,6 +516,9 @@ Second round (2026-12-04/05, user: BUILD):
   levels, indexing vs NumPy, zarr-python reads it, SFTP stand-in. Local 067: 127 s, 13 GB, 4690 files, error ≤ ½
   step. Notebook steps 18–19: write to Synology, read back, compare (user runs; I don't touch Synology/S3).
 - User 2026-12-06: write + read-back on Synology works.
+- 2026-12-09: notebook steps 20–23 (S3): connect (keys via getpass or ~/.aws profile), write same store to S3,
+  chunk count per level + MB/s, read back vs local (≤ ½ step), slice/chunk/tile timings, `open_volume_series`
+  (= Volumes page path), web UI connection values. Ran on moto + synthetic volume; real bucket: user.
 
 ### [~] 5.7c Series reconstruction pipeline (user: notebook → package, config/YAML, dry run, overnight runs)
 - Built: tomo `pipeline` (`SeriesConfig`, `plan_series` dry run, `reconstruct_series`), `previews`
@@ -540,6 +544,15 @@ Second round (2026-12-04/05, user: BUILD):
   decisions above (extra `[pipeline]`, `Storage.free_space`, writer `resume`/`finish(info)`) await user OK.
 - Viewing: done in 5.11 (Volumes page; per-step info shown per tomogram).
 - Local 067 (local storage both ways): dry run 43 s, centre −1.68 px (= notebook), estimate 9 min/tomogram.
+- 2026-12-09 user: testing done, reconstruct more series. Built `examples/pd-xray-tomo/explore_series.ipynb`
+  (WRITE/BUILD): explore a scan, suggest every config value with its reason, write YAML (`CONFIG_OUT`), dry run.
+  Uses the run's own steps, incl. privates `pipeline._open/_references/_corrections/_measure_range`,
+  `cli._open_storage` (public API change would need user OK). Rules: P from mean angle step (or restarts);
+  frame slices drop off frames at start/end; air = 1st-percentile smoothed T/air flux ≥ 0.95 and level ≥ 0.95;
+  projections_used = positions off in ≥ half the survey; zinger_k = smallest k with Gaussian false rate ≤ 1e-6;
+  Paganin = best CNR/edge width (start value kept if within 5 %); centre fixed if survey spread ≤ 0.5 px;
+  value_range = union of 3 tomograms' measured ranges. Tested on 067 ×3 (VDS stand-in, local): suggestions =
+  5.7 values (air 3:52/1960:2013 vs 5:50/2004:2013), dry run ready; ~5 min locally. Real NAS: user.
 
 ### [~] 5.8 Crop to the sample, full-resolution chunked output (user step 1)
 - 2026-12-05 sweep stage E (user: CODE): CIL `Padder` (edge / linear_ramp), detector crop to the sample's
@@ -571,6 +584,41 @@ Second round (2026-12-04/05, user: BUILD):
   time, slices, layout ~0.3 s each, 3D render 2.8–3.4 s, no console errors. Not tried over SFTP or on real data.
 - User OK 2026-12-09. Open: speed over the NAS (full-resolution tiles read 16 chunks each; cache size); no
   crosshair on xy for x/y; D14 public API addition (`cache`, `ChunkCache`) awaits explicit OK.
+
+### [~] 5.13 Zarr store for ML and labelling (user 2026-12-09, after a Zarr review)
+- Review (067, 256 rows): 128³ patch 7–9 ms (1–8 chunks); full xy slice 71 ms local but 256 chunks (~790 MB from
+  the NAS; then cached). 3D patches/2D crops good for ML; random whole slices poor. Compression 0.74 (low ~8 bits are
+  noise: σ ≈ 296 raw steps).
+- 5.13a fork-safe reading [~]: a volume or storage opened before a fork (PyTorch DataLoader workers) hung in the child
+  (thread pool / SFTP loop thread copied without threads; boto3 client shared). Fixed: io `OmeZarrVolume`, storage
+  `SFTPStorage`, `S3Storage` start their own threads/loop/connection/client in a new process (pid check). Tests fail
+  without the fix. Real store: 4 forked workers, 200 random 128³ patches, 2.1 ms/patch.
+- 5.13b one store per scan [ ]: time axis = every tomogram of the scan (t = tomogram number), created at full
+  length; runs fill any tomograms (1,3,5 then 2,4,6). Must not slow reading.
+- 5.13c labels: port of ~/pd_labeller (PyQt, PNG+JSON masks) into the web UI, through pd_xray (Synology/S3).
+  User 2026-12-09: inside the volume store (OME-Zarr `labels/<name>/0`, (t, z, y, x) uint8, chunks (1, 1, Y, X):
+  one file per labelled xy slice); xy only; new Labelling page; 0 = not labelled, classes 1–255.
+  Rounding: not now (keep in mind). Steps:
+  - 5.13c-1 core [~]: io labels in the store, server API, page: classes (add, rename, colour, lock), brush, eraser,
+    polygon, flood fill, magic wand, undo, show/hide, opacity, save/load, labelled-slice list.
+    Built: io `LabelClass`, `OmeZarrLabels`, `open_labels` (missing set: FileNotFoundError); tomo `labels.SeriesLabels`
+    (series t → store, created on first save) + `VolumeSeries.location`; processing `similar_region` (skimage
+    flood); server `/api/volumes/{id}/labels/{name}[/classes|/{t}/{z}]`, `/region` (masks gzip both ways);
+    frontend Labelling page, `LabelOverlay` (canvas over OpenSeadragon), `labels.ts` (tested), `IndexSlider` shared.
+    Checked: tests; headless Chrome on real 067 (2016²): open 7.7 s, wand 0.4 s, save 0.24 s, reload shows the mask,
+    zarr-python reads it. Class removal added 2026-12-09 (`remove_class`: pixels → 0 or merged into another class in every saved
+    slice, then the class goes; UI × with choice). Not done: crop (old tool), page-switch guard (only tab close warns).
+  - 5.13c-2 [~]: pre-annotation (Otsu, multi-Otsu, watershed) + cleanup (morphology), on the server (processing).
+    Built: processing `otsu_thresholds`, `intensity_bands`, `clean_labels` (remove_small, fill_holes, erode, dilate,
+    open, close, split = watershed lines; only to 0 or into 0, classes never swap); server `/thresholds`, `/bands`,
+    `/clean`; frontend `AutoLabelPanel` (bands → classes, threshold sliders, preview, Apply/Discard, cleanup on
+    preview or labels). Changes from the old tool: real values (not display-adjusted), N bands each → class or none
+    (old: lowest band always none), watershed = split touching (old one equalled a threshold). Checked: tests; real
+    067: find + preview 0.5 s, threshold move 0.5 s, cleanup 0.3 s. Limit: air/crucible fall in a phase's band.
+  - 5.13c-3 [ ]: export (nnU-Net v2; 0 → ignore label).
+- Open: rounding coarser than now (user: unsure about IMC detail); stale levels after overwrite (VolumeSeries probes
+  levels); resume replaces attributes, no voxel check; overlap slab writes with reconstruction; spawn (not fork)
+  workers can't pickle volumes/storages.
 
 ### [ ] 5.12 Time series (user step 5; main goal: temporal changes)
 - Reconstruct every tomogram of a series with the same settings; time slider in the viewer; no averaging over time.

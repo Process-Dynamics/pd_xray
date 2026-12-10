@@ -110,6 +110,23 @@ with open_omezarr("recon/067.zarr", level=0, storage=nas) as volume:
 Keep `(low, high)` the same for a series; values outside are clipped (`writer.clipped`). 067: 13 GB per tomogram
 with levels (33 GB float32), error ≤ half a step (≈ 5e-8 1/pixel, noise 3e-5).
 
+Labels (from the Labelling page) are in the same store, `labels/<name>/0`: (t, z, y, x) uint8, one chunk per xy
+slice, 0 = not labelled (OME-Zarr "image-label": colours and class names; napari shows them).
+
+```python
+from pd_xray.io.omezarr import LabelClass, open_labels
+
+labels = open_labels("recon/067.zarr", "manual", storage=nas)    # create=True makes a new set
+labels.classes                                                    # [LabelClass(1, "Al", (r, g, b, a), locked), ...]
+for t, z in labels.labelled:                                      # saved slices
+    image, mask = volume.values(volume[t, z]), labels.read_slice(t, z)
+labels.write_slice(t, z, mask)                                    # (y, x) uint8; set_classes first
+```
+
+ML training: open the volume (and its storage: local, SFTP or S3) once in the main process; PyTorch DataLoader workers
+(forked) read from it directly, each starting its own reading threads and connection. 128³ patches read in a few ms;
+a whole full-resolution slice needs 256 chunks (~790 MB from the NAS), so prefer 3D patches or 2D crops.
+
 ## VTK volumes → HDF5
 
 Legacy `.vtk` files (binary `STRUCTURED_POINTS`, one scalar field, e.g. phase-field simulation output). NumPy only,

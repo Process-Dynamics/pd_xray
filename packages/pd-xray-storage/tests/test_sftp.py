@@ -249,3 +249,26 @@ def test_free_space(server: _Sftp) -> None:
     with _storage(server) as storage:
         free = storage.free_space("not/yet/made")  # nearest existing parent
     assert free is None or abs(free - shutil.disk_usage(server.root).free) < 1e9
+
+
+def _read_in_child(storage: SFTPStorage, queue: Any) -> None:
+    queue.put(storage.read_range("scans/0042/a.bin", 1000, 4))
+
+
+@pytest.mark.filterwarnings("ignore:This process .* is multi-threaded:DeprecationWarning")
+def test_reads_in_a_forked_child(server: _Sftp) -> None:
+    """A storage connected before a fork (e.g. a DataLoader worker) reads in the child; the parent keeps working."""
+    import multiprocessing
+
+    with _storage(server) as storage:
+        assert storage.read_range("scans/0042/a.bin", 0, 2) == bytes([0, 1])  # connected, loop thread running
+        context = multiprocessing.get_context("fork")
+        queue = context.Queue()
+        child = context.Process(target=_read_in_child, args=(storage, queue))
+        child.start()
+        child.join(30)
+        hung = child.is_alive()
+        child.kill()
+        assert not hung, "the forked child hung"
+        assert queue.get(timeout=5) == bytes([232, 233, 234, 235])
+        assert storage.read_range("scans/0042/a.bin", 2, 2) == bytes([2, 3])

@@ -1,5 +1,7 @@
 // Typed access to the pd-xray server API (see /docs on the server). Errors carry the server's message.
 
+import { gzip, type LabelClass, type LabelsInfo } from "./labels";
+
 export interface ServerInfo {
   roots: string[];
   tile_size: number;
@@ -447,7 +449,64 @@ export const api = {
     request<VolumeInfo>("POST", "/api/volumes", { paths, connection }),
   volume: (id: string) => request<VolumeInfo>("GET", `/api/volumes/${id}`),
   closeVolume: (id: string) => request<void>("DELETE", `/api/volumes/${id}`),
+  /** Label set `name` of an open volume (empty if never saved). */
+  labels: (volumeId: string, name: string) =>
+    request<LabelsInfo>("GET", `/api/volumes/${volumeId}/labels/${encodeURIComponent(name)}`),
+  setLabelClasses: (volumeId: string, name: string, classes: LabelClass[]) =>
+    request<LabelsInfo>("PUT", `/api/volumes/${volumeId}/labels/${encodeURIComponent(name)}/classes`, { classes }),
+  /** Remove a class in every store; its saved pixels become `replaceWith` (0: not labelled, or another class). */
+  removeLabelClass: (volumeId: string, name: string, index: number, replaceWith: number) =>
+    request<LabelsInfo & { changed: number }>(
+      "DELETE",
+      `/api/volumes/${volumeId}/labels/${encodeURIComponent(name)}/classes/${index}?${query({ replace_with: replaceWith })}`,
+    ),
+  clearLabelSlice: (volumeId: string, name: string, time: number, z: number) =>
+    request<LabelsInfo>("DELETE", `/api/volumes/${volumeId}/labels/${encodeURIComponent(name)}/${time}/${z}`),
 };
+
+/** Bytes from the server (gzip is undone by the browser), or null for 204 (nothing there). */
+async function bytes(url: string, init?: RequestInit): Promise<Uint8Array | null> {
+  let response: Response;
+  try {
+    response = await fetch(url, init);
+  } catch (error) {
+    if (init?.signal?.aborted) throw error;
+    throw new ApiError("Can't reach the server. Is `pd-xray serve` running?");
+  }
+  if (!response.ok) {
+    const body = (await response.json().catch(() => ({}))) as { detail?: unknown };
+    const detail = typeof body.detail === "string" ? body.detail : `${response.status} ${response.statusText}`;
+    throw new ApiError(detail, response.status);
+  }
+  return response.status === 204 ? null : new Uint8Array(await response.arrayBuffer());
+}
+
+/** The saved mask of xy slice `z` of time step `time` ((y, x) row by row), or null if not labelled. */
+export const readLabelSlice = (volumeId: string, name: string, time: number, z: number, signal?: AbortSignal) =>
+  bytes(`/api/volumes/${volumeId}/labels/${encodeURIComponent(name)}/${time}/${z}`, { signal });
+
+/** Save a slice's mask; returns the label set's new state. */
+export async function writeLabelSlice(
+  volumeId: string,
+  name: string,
+  time: number,
+  z: number,
+  mask: Uint8Array,
+): Promise<LabelsInfo> {
+  const body = await gzip(mask);
+  const answer = await bytes(`/api/volumes/${volumeId}/labels/${encodeURIComponent(name)}/${time}/${z}`, {
+    method: "PUT",
+    body,
+    headers: { "Content-Type": "application/gzip" },
+  });
+  return JSON.parse(new TextDecoder().decode(answer!)) as LabelsInfo;
+}
+
+/** Connected pixels of an xy slice within `tolerance` (1/pixel) of pixel (row, column): 0/1 per pixel. */
+export const volumeRegion = (
+  volumeId: string,
+  where: { time: number; z: number; row: number; column: number; tolerance: number },
+) => bytes(`/api/volumes/${volumeId}/region?${query({ ...where })}`) as Promise<Uint8Array>;
 
 /** 3D cut-away view of one time step (rendered by the server, seconds the first time). */
 export interface CutawayView {
@@ -523,4 +582,40 @@ export const DEFAULT_TONE: Tone = {
 export function isDefaultTone(tone: Tone): boolean {
   const { curve, ...sliders } = tone;
   return Object.values(sliders).every((v) => v === 0) && JSON.stringify(curve) === JSON.stringify(DEFAULT_TONE.curve);
+}
+
+/** Otsu thresholds (1/pixel) splitting an xy slice, blurred by `sigma` pixels, into `bands` intensity bands. */
+export const volumeThresholds = (volumeId: string, body: { time: number; z: number; bands: number; sigma: number }) =>
+  request<{ thresholds: number[] }>("POST", `/api/volumes/${volumeId}/thresholds`, body);
+
+/** Each pixel's intensity band for these thresholds (0 lowest; 255: no value). */
+export const volumeBands = (
+  volumeId: string,
+  body: { time: number; z: number; thresholds: number[]; sigma: number },
+  signal?: AbortSignal,
+) =>
+  bytes(`/api/volumes/${volumeId}/bands`, {
+    method: "POST",
+    body: JSON.stringify(body),
+    headers: { "Content-Type": "application/json" },
+    signal,
+  }) as Promise<Uint8Array>;
+
+export type CleanOperation = "remove_small" | "fill_holes" | "erode" | "dilate" | "open" | "close" | "split";
+
+/** A slice mask tidied on the server (see `pd_xray.processing.clean_labels`); `value` null: every class. */
+export async function cleanMask(
+  volumeId: string,
+  mask: Uint8Array,
+  operation: CleanOperation,
+  size: number,
+  value: number | null,
+): Promise<Uint8Array> {
+  const params = query({ operation, size, ...(value === null ? {} : { value }) });
+  const body = await gzip(mask);
+  return (await bytes(`/api/volumes/${volumeId}/clean?${params}`, {
+    method: "POST",
+    body,
+    headers: { "Content-Type": "application/gzip" },
+  }))!;
 }

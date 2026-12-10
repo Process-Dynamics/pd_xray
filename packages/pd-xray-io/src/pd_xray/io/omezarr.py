@@ -6,6 +6,12 @@ Layout of one store (a folder or key prefix):
     <path>/<level>/.zarray         (t, z, y, x) uint16, chunks (1, c, c, c), Blosc zstd
     <path>/<level>/<t>/<z>/<y>/<x> one compressed chunk per object
 
+Labels (segmentation masks) live in the same store, as OME-Zarr "image-label" groups:
+
+    <path>/labels/.zattrs                      {"labels": [<name>, ...]}
+    <path>/labels/<name>/.zattrs               classes (colours, names, locks) and the labelled (t, z) slices
+    <path>/labels/<name>/0/<t>/<z>/0/0         one xy slice: (1, 1, y, x) uint8, 0 = not labelled
+
 Values are stored as uint16 with a fixed `scale_factor` and `add_offset` (value = raw * scale_factor + add_offset),
 the same for every time step and level, so steps compare directly. Level n is level 0 averaged over 2^n voxels per
 axis (for viewing). The format is written here directly (JSON + numcodecs) so that the same code runs on Python
@@ -13,10 +19,12 @@ axis (for viewing). The format is written here directly (JSON + numcodecs) so th
 """
 
 import json
+import os
 import posixpath
 import time
 from collections.abc import Callable, Hashable, Sequence
 from concurrent.futures import Future, ThreadPoolExecutor
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -27,7 +35,17 @@ from pd_xray.core import TIME, PdXrayError, X, Y, Z, import_optional
 from pd_xray.io.dataset import Dataset
 from pd_xray.io.formats import FileStore
 
-__all__ = ["ChunkCache", "OmeZarrVolume", "OmeZarrWriter", "WritableStore", "open_omezarr", "write_file"]
+__all__ = [
+    "ChunkCache",
+    "LabelClass",
+    "OmeZarrLabels",
+    "OmeZarrVolume",
+    "OmeZarrWriter",
+    "WritableStore",
+    "open_labels",
+    "open_omezarr",
+    "write_file",
+]
 
 _RAW_MAX = 65535
 _AXES = (TIME, Z, Y, X)
@@ -84,6 +102,16 @@ def _read(storage: FileStore | None, path: str) -> bytes | None:
             return file.read(size)
     except FileNotFoundError:
         return None
+
+
+def _write_json(storage: WritableStore | None, path: str, value: Any) -> None:
+    write_file(storage, path, json.dumps(value).encode())
+
+
+def _read_json(storage: FileStore | None, path: str) -> Any:
+    """A JSON file's content, or None if it doesn't exist."""
+    data = _read(storage, path)
+    return None if data is None else json.loads(data)
 
 
 def _level_shapes(shape: tuple[int, int, int, int], levels: int) -> list[tuple[int, int, int, int]]:
@@ -346,6 +374,8 @@ class OmeZarrVolume(Dataset):
     values with `values(raw)` (float32: raw * scale_factor + add_offset). With `cache`, decoded chunks (read-only
     uint16) are kept there, so neighbouring slices (e.g. a viewer's slider) reuse them.
 
+    Safe to use in forked processes (e.g. PyTorch DataLoader workers): a child process starts its own reading threads.
+
     Attributes:
         level: The resolution level (0: full).
         voxel_size_um: Voxel size of this level.
@@ -380,7 +410,9 @@ class OmeZarrVolume(Dataset):
         self.steps: dict[str, Any] = dict(extra.get("steps", {}))
         self._chunks = tuple(meta["chunks"])
         self._codec = numcodecs.get_codec(meta["compressor"])
+        self._workers = workers
         self._pool = ThreadPoolExecutor(workers, thread_name_prefix="omezarr-read")
+        self._pool_pid = os.getpid()
         super().__init__(meta["shape"], np.dtype(meta["dtype"]), _AXES, {**extra, "level": level})
 
     def values(self, raw: NDArray[Any]) -> NDArray[np.float32]:
@@ -410,11 +442,20 @@ class OmeZarrVolume(Dataset):
         out = np.zeros([len(w) for w in wanted], self.dtype)
         if out.size:
             grid = [range(w[0] // c, w[-1] // c + 1) for w, c in zip(wanted, self._chunks, strict=True)]
-            jobs = [self._pool.submit(self._place, index, wanted, out) for index in np.ndindex(*map(len, grid))]
+            pool = self._executor()
+            jobs = [pool.submit(self._place, index, wanted, out) for index in np.ndindex(*map(len, grid))]
             for job in jobs:
                 job.result()
         out = out[tuple(slice(None, None, -1) if f else slice(None) for f in flipped)]
         return out[tuple(0 if d else slice(None) for d in dropped)]
+
+    def _executor(self) -> ThreadPoolExecutor:
+        """The reading threads of this process. A forked child gets the pool without its threads (submitting to it
+        would wait forever), so it starts a new one."""
+        if self._pool_pid != os.getpid():
+            self._pool = ThreadPoolExecutor(self._workers, thread_name_prefix="omezarr-read")
+            self._pool_pid = os.getpid()
+        return self._pool
 
     def _place(self, index: tuple[int, ...], wanted: list[range], out: NDArray[Any]) -> None:
         """Read one chunk (`index` counts chunks from the first wanted one) and copy its wanted elements to `out`."""
@@ -463,3 +504,225 @@ def open_omezarr(
         MissingDependencyError: If numcodecs is not installed.
     """
     return OmeZarrVolume(path, level, storage, cache=cache)
+
+
+_LABEL_MAX = 255
+
+
+@dataclass(frozen=True)
+class LabelClass:
+    """One segmentation class.
+
+    Attributes:
+        index: Value in the masks, 1 to 255 (0 means "not labelled"). Free again only once `remove_class` has
+            cleared it from every saved slice.
+        name: Shown name, e.g. "Al", "IMC", "pore".
+        colour: (red, green, blue, alpha), 0 to 255 each.
+        locked: Protected from editing (a labeller setting, saved with the classes).
+    """
+
+    index: int
+    name: str
+    colour: tuple[int, int, int, int]
+    locked: bool = False
+
+
+def _check_classes(classes: Sequence[LabelClass]) -> None:
+    indices = [c.index for c in classes]
+    if len(set(indices)) != len(indices) or not all(1 <= i <= _LABEL_MAX for i in indices):
+        raise PdXrayError(f"Class indices must be unique and 1 to {_LABEL_MAX}, got {indices}.")
+    if any(not c.name.strip() for c in classes):
+        raise PdXrayError("Every class needs a name.")
+    if any(len(c.colour) != 4 or not all(0 <= v <= 255 for v in c.colour) for c in classes):
+        raise PdXrayError("Class colours must be (red, green, blue, alpha), 0 to 255 each.")
+
+
+class OmeZarrLabels:
+    """Sparse xy-slice labels of a volume store (a "labels/<name>" group in it), for segmentation training.
+
+    The mask array has the volume's (t, z, y, x) shape at full resolution, uint8, one chunk per xy slice, so saving a
+    slice writes one file. Only slices listed in `labelled` were saved; all other voxels read as 0 (not labelled).
+    Created on first use (`open_labels(..., create=True)`). One writer at a time per label set.
+
+    Attributes:
+        shape: (t, z, y, x).
+        classes: The classes, in their saved order.
+        labelled: Saved slices as sorted (t, z) pairs.
+    """
+
+    def __init__(self, path: str, name: str, storage: FileStore | None, shape: tuple[int, int, int, int]) -> None:
+        numcodecs = _numcodecs()
+        self.path, self.name, self._storage, self.shape = path, name, storage, shape
+        self._group = f"{path}/labels/{name}"
+        self._codec = numcodecs.Blosc(cname="zstd", clevel=5, shuffle=numcodecs.Blosc.NOSHUFFLE)
+        attributes = _read_json(storage, f"{self._group}/.zattrs") or {}
+        image_label = attributes.get("image-label", {})
+        colours = {c["label-value"]: c["rgba"] for c in image_label.get("colors", [])}
+        self.classes = [
+            LabelClass(int(p["label-value"]), str(p.get("class", "")), tuple(colours.get(p["label-value"], (255,) * 4)),
+                       bool(p.get("locked", False)))
+            for p in image_label.get("properties", [])
+        ]  # fmt: skip
+        self.labelled: list[tuple[int, int]] = sorted(
+            (int(t), int(z)) for t, zs in attributes.get("pd_xray", {}).get("labelled", {}).items() for z in zs
+        )
+
+    def _writable(self) -> WritableStore | None:
+        if self._storage is not None and not hasattr(self._storage, "upload"):
+            raise PdXrayError(f"Labels can't be saved: {self.path} was opened read-only.")
+        return self._storage  # type: ignore[return-value]
+
+    def _check_slice(self, t: int, z: int) -> None:
+        if not (0 <= t < self.shape[0] and 0 <= z < self.shape[1]):
+            raise PdXrayError(f"Slice (t {t}, z {z}) is outside the volume {self.shape[:2]}.")
+
+    def read_slice(self, t: int, z: int) -> NDArray[np.uint8] | None:
+        """The saved (y, x) uint8 mask of xy slice z of time step t, or None if it was never saved."""
+        self._check_slice(t, z)
+        if (t, z) not in self.labelled:
+            return None
+        data = _read(self._storage, f"{self._group}/0/{t}/{z}/0/0")
+        if data is None:
+            return None
+        mask: NDArray[np.uint8] = np.frombuffer(self._codec.decode(data), np.uint8).reshape(self.shape[2:]).copy()
+        return mask
+
+    def write_slice(self, t: int, z: int, mask: NDArray[Any]) -> None:
+        """Save the (y, x) mask of xy slice z of time step t (replaces it). Values must be 0 or a class index.
+
+        Raises:
+            PdXrayError: If the shape doesn't fit, a value isn't a class, or the store is read-only.
+        """
+        self._check_slice(t, z)
+        mask = np.asarray(mask)
+        if mask.shape != self.shape[2:] or mask.dtype != np.uint8:
+            raise PdXrayError(f"A mask must be {self.shape[2:]} uint8, got {mask.shape} {mask.dtype}.")
+        unknown = sorted(set(np.unique(mask).tolist()) - {0} - {c.index for c in self.classes})
+        if unknown:
+            raise PdXrayError(f"The mask holds values {unknown} that are no class; add the classes first.")
+        storage = self._writable()
+        write_file(storage, f"{self._group}/0/{t}/{z}/0/0", bytes(self._codec.encode(np.ascontiguousarray(mask))))
+        if (t, z) not in self.labelled:  # the slice's file exists before it is listed
+            self.labelled = sorted({*self.labelled, (t, z)})
+            self._write_attributes()
+
+    def clear_slice(self, t: int, z: int) -> None:
+        """Forget a saved slice: it reads as not labelled again (its file is overwritten with zeros)."""
+        self._check_slice(t, z)
+        if (t, z) not in self.labelled:
+            return
+        self.labelled = [s for s in self.labelled if s != (t, z)]
+        self._write_attributes()
+        write_file(self._writable(), f"{self._group}/0/{t}/{z}/0/0",
+                   bytes(self._codec.encode(np.zeros(self.shape[2:], np.uint8))))  # fmt: skip
+
+    def set_classes(self, classes: Sequence[LabelClass]) -> None:
+        """Replace the classes (names, colours, locks; new ones). Classes that may be in saved slices are removed with
+        `remove_class` instead.
+
+        Raises:
+            PdXrayError: If indices repeat or are out of 1-255, a name is empty, or a class would be removed.
+        """
+        _check_classes(classes)
+        removed = {c.index for c in self.classes} - {c.index for c in classes}
+        if removed and self.labelled:
+            raise PdXrayError(f"Classes {sorted(removed)} may be in saved slices; remove them with remove_class.")
+        self.classes = list(classes)
+        self._writable()
+        self._write_attributes()
+
+    def remove_class(self, index: int, replace_with: int = 0) -> int:
+        """Remove a class: its pixels in every saved slice become `replace_with` (0: not labelled, or another class,
+        merging the two). Slices left empty are no longer listed. The class goes last, so an interrupted removal
+        leaves no pixel without a class (run it again).
+
+        Returns:
+            Number of saved slices changed.
+
+        Raises:
+            PdXrayError: If there is no such class, `replace_with` is the class itself or no class, or the store is
+                read-only.
+        """
+        known = {c.index for c in self.classes}
+        if index not in known:
+            raise PdXrayError(f"There is no class {index}.")
+        if replace_with == index or (replace_with != 0 and replace_with not in known):
+            raise PdXrayError(f"Pixels of class {index} can become 0 or another class, not {replace_with}.")
+        changed = 0
+        for t, z in list(self.labelled):
+            mask = self.read_slice(t, z)
+            if mask is None or not (mask == index).any():
+                continue
+            mask[mask == index] = replace_with
+            if mask.any():
+                self.write_slice(t, z, mask)
+            else:
+                self.clear_slice(t, z)
+            changed += 1
+        self.classes = [c for c in self.classes if c.index != index]
+        self._write_attributes()
+        return changed
+
+    def _write_attributes(self) -> None:
+        storage = self._writable()
+        volume = _read_json(storage, f"{self.path}/.zattrs") or {}
+        datasets = volume.get("multiscales", [{}])[0].get("datasets", [{}])[:1]
+        axes = volume.get("multiscales", [{}])[0].get("axes")
+        labelled: dict[str, list[int]] = {}
+        for t, z in self.labelled:
+            labelled.setdefault(str(t), []).append(z)
+        attributes = {
+            "multiscales": [{"version": "0.4", "name": self.name, "axes": axes, "datasets": datasets}],
+            "image-label": {
+                "version": "0.4",
+                "colors": [{"label-value": c.index, "rgba": list(c.colour)} for c in self.classes],
+                "properties": [{"label-value": c.index, "class": c.name, "locked": c.locked} for c in self.classes],
+                "source": {"image": "../../"},
+            },
+            "pd_xray": {"labelled": labelled},
+        }
+        _write_json(storage, f"{self._group}/.zattrs", attributes)
+
+
+def open_labels(
+    path: str | Path, name: str = "manual", storage: FileStore | None = None, *, create: bool = False
+) -> OmeZarrLabels:
+    """Open the label set `name` of a volume store written by `OmeZarrWriter`.
+
+    Args:
+        path: The volume store: a local folder, or a path in `storage`.
+        name: Label set, e.g. "manual" (letters, digits, "-", "_").
+        storage: Read (and write) through this storage instead of the local disk.
+        create: Create the label set (no classes, nothing labelled) if it doesn't exist; needs a writable store.
+
+    Raises:
+        FileNotFoundError: If the label set doesn't exist (and `create` is off).
+        PdXrayError: If there is no volume store at `path`, or the name is invalid.
+        MissingDependencyError: If numcodecs is not installed.
+    """
+    path = str(path).rstrip("/")
+    if not name or not all(ch.isalnum() or ch in "-_" for ch in name):
+        raise PdXrayError(f"Label set names use letters, digits, '-' and '_', got '{name}'.")
+    array = _read_json(storage, f"{path}/0/.zarray")
+    if array is None:
+        raise PdXrayError(f"No OME-Zarr volume at {path}.")
+    t, z, y, x = (int(n) for n in array["shape"])
+    shape = (t, z, y, x)
+    group = f"{path}/labels/{name}"
+    if _read_json(storage, f"{group}/0/.zarray") is None:
+        if not create:
+            raise FileNotFoundError(f"{path} has no label set '{name}'.")
+        labels = OmeZarrLabels(path, name, storage, shape)
+        writable = labels._writable()
+        listing = _read_json(storage, f"{path}/labels/.zattrs") or {}
+        _write_json(writable, f"{path}/labels/.zgroup", {"zarr_format": 2})
+        _write_json(writable, f"{path}/labels/.zattrs", {"labels": sorted({*listing.get("labels", []), name})})
+        _write_json(writable, f"{group}/.zgroup", {"zarr_format": 2})
+        labels._write_attributes()
+        _write_json(writable, f"{group}/0/.zarray", {
+            "zarr_format": 2, "shape": list(shape), "chunks": [1, 1, shape[2], shape[3]], "dtype": "|u1",
+            "compressor": labels._codec.get_config(), "fill_value": 0, "order": "C", "filters": None,
+            "dimension_separator": "/",
+        })  # fmt: skip
+        return labels
+    return OmeZarrLabels(path, name, storage, shape)

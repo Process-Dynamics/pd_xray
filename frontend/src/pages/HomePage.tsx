@@ -16,6 +16,11 @@ const CARDS = [
     text: "Raw projections in HDF5 files, cut into tomograms (time steps). Open the tomograms you choose, scrub angles and time, see the scan information.",
   },
   {
+    path: "/labelling",
+    title: "Labelling",
+    text: "Paint segmentation labels on xy slices of reconstructed volumes (.zarr): classes, brush, eraser, polygon, fill and wand. Labels are saved into the stores, for ML training.",
+  },
+  {
     path: "/contents",
     title: "File contents",
     text: "See what is inside a file without visualising it. HDF5: groups, datasets, links, attributes, small values. JSON as a tree; text and Markdown as text.",

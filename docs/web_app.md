@@ -9,6 +9,8 @@ Start it with `pd-xray serve --root /path/to/data` (see [Installation](installat
   and the panels (right).
 - **Tomography** (`/tomography`): raw scans, one HDF5 file per time step. See [Tomography](#tomography) below.
 - **Volumes** (`/volumes`): reconstructed series (`.zarr` from `pd-xray-tomo reconstruct`). See [Volumes](#volumes).
+- **Labelling** (`/labelling`): paint segmentation labels on xy slices of reconstructed series. See
+  [Labelling](#labelling).
 - **File contents** (`/contents`; old `/hdf5` links redirect): click a file (local or on a connection) to see what is
   inside it. Nothing is visualised.
   - **HDF5**: groups, datasets (shape, type, chunks, compression, size in the file), links, every attribute, the
@@ -227,4 +229,33 @@ server keeps running; its terminal shows where it crashed. Frames read later run
   render again.
 - **Info** (right): stores, size, tomograms; per tomogram the store, centre offset, clipped voxels, angles, time taken
   and stored value range (recorded by the reconstruction).
+
+## Labelling
+
+Labels for segmentation training, saved into the volume stores themselves (`labels/manual` in each `.zarr`,
+OME-Zarr labels: napari and zarr-python read them). One file per labelled xy slice; 0 = not labelled.
+
+- **Open**: as on the Volumes page (tick `.zarr` stores, local or on a connection). Choose the slice (z) and time
+  step with the sliders, or click a slice under **Labelled slices**. Contrast and tone (right) are display only.
+- **Classes**: Add class, then rename (Enter), recolour, **Lock** (its pixels can't change). Saved at once, the same in
+  every store. **×** removes a class (unlock it first): its pixels in every saved slice and the open one become
+  "not labelled" or another class (merge). The saved slices are rewritten first, then the class goes.
+- **Tools** (keys): Pan (V; or hold Space), Brush (B) and Eraser (E) with Size ([ ]), Polygon (P: click points,
+  double-click or Enter fills, Backspace removes the last point), Fill (F: click fills the connected area of similar
+  values), Wand (W: click selects it, Enter applies it). Fill and Wand use the slice's full-resolution values;
+  Tolerance is a % of the contrast window. The eraser removes every unlocked class, or only the active one.
+  Later edits paint over earlier ones; locked classes are never changed.
+- **Auto-label** (pre-annotation, a first guess to correct by hand): choose Bands (2 = Otsu, 3-6 = multi-Otsu)
+  and Blur (px, against noise), **Find thresholds** (from the slice's real values, not the display). Give each band
+  (darkest to brightest) a class or "not labelled"; drag the thresholds; the preview updates. **Apply** (Enter) puts
+  it in the labels (one undo step; its unlabelled pixels keep what is there; locked classes never change),
+  **Discard** (Escape) drops it. Thresholds stay for the next slice: press **Preview** there. Thresholds can't tell
+  air or the crucible from a phase with the same values: erase those, or lock a class painted there first.
+- **Cleanup**, on the preview or on the slice's labels (one undo step), for every class or one: remove small objects,
+  fill holes, erode, dilate, open, close, split touching objects (watershed, leaves an unlabelled line). Classes
+  never take each other's pixels.
+- **Undo/Redo** (Ctrl+Z / Ctrl+Y, 40 steps per slice), **Clear slice**, **Show labels** on/off (H: hides labels, preview and wand selection to check the bare image) and opacity.
+- **Save** (Ctrl+S) writes the slice (~10–200 KB). Moving to another slice with unsaved labels asks first; closing
+  or reloading the tab warns, switching pages doesn't (save first). A saved slice cleared to empty is unlisted.
+- ML: read with `pd_xray.io.omezarr.open_labels(store).read_slice(t, z)` (see io docs), next to `open_omezarr`.
 

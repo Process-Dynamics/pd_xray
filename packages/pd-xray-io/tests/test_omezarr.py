@@ -10,7 +10,7 @@ import pytest
 pytest.importorskip("numcodecs")
 
 from pd_xray.core import PdXrayError
-from pd_xray.io.omezarr import OmeZarrWriter, open_omezarr
+from pd_xray.io.omezarr import LabelClass, OmeZarrWriter, open_labels, open_omezarr
 
 SHAPE = (2, 70, 50, 60)  # (t, z, y, x): not multiples of the chunk
 LOW, HIGH = -2.0, 2.0
@@ -178,3 +178,106 @@ def test_chunk_cache(tmp_path: Path) -> None:
         assert all(not block.flags.writeable for block in cache.items.values())
         shutil.rmtree(tmp_path / "v.zarr" / "0" / "1")
         np.testing.assert_array_equal(ds[1, 20:40, :, 5], first)
+
+
+def _read_in_child(volume: Any, queue: Any) -> None:
+    queue.put(volume[1, 5:10, 0:5, 7].copy())  # one chunk: an idle thread of the parent's pool would be "used"
+
+
+@pytest.mark.filterwarnings("ignore:This process .* is multi-threaded:DeprecationWarning")
+def test_reads_in_a_forked_child(tmp_path: Path) -> None:
+    """A volume opened before a fork (e.g. a PyTorch DataLoader worker) reads in the child instead of hanging."""
+    import multiprocessing
+
+    write_all(tmp_path / "v.zarr")
+    stored = open_omezarr(tmp_path / "v.zarr")
+    expected = stored[:][1, 5:10, 0:5, 7]  # whole volume: all reading threads now exist (and idle) in this process
+    context = multiprocessing.get_context("fork")
+    queue = context.Queue()
+    child = context.Process(target=_read_in_child, args=(stored, queue))
+    child.start()
+    child.join(30)
+    hung = child.is_alive()
+    child.kill()
+    assert not hung, "the forked child hung"
+    np.testing.assert_array_equal(queue.get(timeout=5), expected)
+    stored.close()
+
+
+CLASSES = [LabelClass(1, "Al", (0, 120, 255, 160)), LabelClass(2, "IMC", (255, 80, 0, 160), locked=True)]
+
+
+def mask(seed: int) -> np.ndarray:
+    return np.random.default_rng(seed).integers(0, 3, SHAPE[2:], dtype=np.uint8)
+
+
+@pytest.mark.parametrize("through_storage", [False, True])
+def test_labels_round_trip(tmp_path: Path, through_storage: bool) -> None:
+    storage = DictStore() if through_storage else None
+    path = "v.zarr" if through_storage else str(tmp_path / "v.zarr")
+    write_all(path, storage)
+    with pytest.raises(FileNotFoundError, match="no label set"):
+        open_labels(path, storage=storage)
+    labels = open_labels(path, storage=storage, create=True)
+    assert labels.shape == SHAPE and labels.classes == [] and labels.labelled == []
+    with pytest.raises(PdXrayError, match="no class"):
+        labels.write_slice(1, 3, mask(0))  # classes first
+    labels.set_classes(CLASSES)
+    labels.write_slice(1, 3, mask(0))
+    labels.write_slice(0, 69, mask(1))
+    labels.write_slice(1, 3, mask(2))  # replaces
+    again = open_labels(path, storage=storage)  # what another process sees
+    assert again.classes == CLASSES and again.labelled == [(0, 69), (1, 3)]
+    np.testing.assert_array_equal(again.read_slice(1, 3), mask(2))
+    assert again.read_slice(1, 4) is None
+    with pytest.raises(PdXrayError, match="remove_class"):
+        again.set_classes(CLASSES[:1])  # index 2 may be in saved slices
+    again.clear_slice(1, 3)
+    assert open_labels(path, storage=storage).labelled == [(0, 69)]
+    with pytest.raises(PdXrayError, match="outside"):
+        again.read_slice(2, 0)
+    with pytest.raises(PdXrayError, match="uint8"):
+        again.write_slice(0, 0, mask(0).astype(np.uint16))
+    with open_omezarr(path, storage=storage) as volume:  # the volume is unchanged and still opens
+        assert volume.time_steps_done == [0, 1]
+
+
+def test_labels_follow_ome_zarr(tmp_path: Path) -> None:
+    zarr = pytest.importorskip("zarr")
+    write_all(tmp_path / "v.zarr")
+    labels = open_labels(tmp_path / "v.zarr", "manual", create=True)
+    labels.set_classes(CLASSES)
+    labels.write_slice(1, 3, mask(0))
+    open_labels(tmp_path / "v.zarr", "auto", create=True)
+    group = zarr.open_group(str(tmp_path / "v.zarr"), mode="r")
+    assert group["labels"].attrs["labels"] == ["auto", "manual"]
+    manual = group["labels/manual"]
+    assert manual.attrs["image-label"]["colors"][1] == {"label-value": 2, "rgba": [255, 80, 0, 160]}
+    assert manual.attrs["multiscales"][0]["datasets"][0]["path"] == "0"
+    array = manual["0"]
+    assert array.shape == SHAPE and array.chunks == (1, 1, *SHAPE[2:])
+    np.testing.assert_array_equal(array[1, 3], mask(0))
+    assert not array[1, 4].any()
+    with pytest.raises(PdXrayError, match="names use"):
+        open_labels(tmp_path / "v.zarr", "../x", create=True)
+
+
+def test_remove_class(tmp_path: Path) -> None:
+    write_all(tmp_path / "v.zarr")
+    labels = open_labels(tmp_path / "v.zarr", create=True)
+    labels.set_classes([*CLASSES, LabelClass(3, "pore", (0, 0, 0, 255))])
+    only_two = np.where(mask(0) == 2, 2, 0).astype(np.uint8)
+    labels.write_slice(0, 1, mask(0))
+    labels.write_slice(0, 2, only_two)
+    labels.write_slice(1, 0, np.full(SHAPE[2:], 3, np.uint8))  # no class 2: unchanged
+    assert labels.remove_class(2, replace_with=1) == 2  # merge IMC into Al
+    again = open_labels(tmp_path / "v.zarr")
+    assert [c.index for c in again.classes] == [1, 3]
+    np.testing.assert_array_equal(again.read_slice(0, 1), np.where(mask(0) == 2, 1, mask(0)))
+    assert again.labelled == [(0, 1), (0, 2), (1, 0)]
+    assert again.remove_class(1) == 2  # to "not labelled": slices (0, 1) and (0, 2) are empty now, so unlisted
+    assert again.labelled == [(1, 0)] and again.read_slice(0, 1) is None
+    with pytest.raises(PdXrayError, match="no class"):
+        again.remove_class(1)
+    with pytest.raises(PdXrayError, match="not 3"):
+        again.remove_class(3, replace_with=3)

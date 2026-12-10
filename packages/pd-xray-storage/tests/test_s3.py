@@ -155,3 +155,25 @@ def test_tomogram_from_and_to_s3(bucket: None, tmp_path: Path, beamline_tomogram
         copy(LocalStorage(tmp_path), "volume.h5", storage, "recon/volume.h5", verify=True)
         with open_dataset("recon/volume.h5", storage=storage, dataset="volume") as volume:
             np.testing.assert_array_equal(volume[0], result)
+
+
+def _read_in_child(storage: S3Storage, queue: Any) -> None:
+    queue.put((storage.read_range("scans/0042/a.bin", 1000, 4), id(storage._client)))
+
+
+@pytest.mark.filterwarnings("ignore:This process .* is multi-threaded:DeprecationWarning")
+def test_forked_child_uses_its_own_client(bucket: None) -> None:
+    """A forked child (e.g. a DataLoader worker) reads through a new client, not the parent's connections."""
+    import multiprocessing
+
+    with S3Storage("lab", **KEYS) as storage:
+        assert storage.read_range("scans/0042/a.bin", 0, 2) == bytes([0, 1])
+        context = multiprocessing.get_context("fork")
+        queue = context.Queue()
+        child = context.Process(target=_read_in_child, args=(storage, queue))
+        child.start()
+        child.join(30)
+        child.kill()
+        data, client = queue.get(timeout=5)
+        assert data == bytes([232, 233, 234, 235])
+        assert client != id(storage._client)

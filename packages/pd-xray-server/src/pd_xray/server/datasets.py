@@ -29,6 +29,7 @@ from pd_xray.server.references import average_files, reference_files
 from pd_xray.server.render import ImageFormat, encode, frame_stats, halve, histogram, level_count, to_uint8
 from pd_xray.storage import Storage
 from pd_xray.tomo import Output, TomoLayout, TomoSeries, flat_field_correct, open_tomo_series, sinogram
+from pd_xray.tomo.labels import SeriesLabels
 from pd_xray.tomo.previews import render_cutaway
 from pd_xray.tomo.volumes import VolumeSeries, open_volume_series
 
@@ -210,6 +211,9 @@ class DatasetStore:
         self._corrections: dict[str, tuple[str, NDArray[Any] | None, NDArray[Any], Output]] = {}
         # Reconstructed series: volume id -> (series, plane -> open dataset id).
         self._volumes: dict[str, tuple[VolumeSeries, dict[str, str]]] = {}
+        self._volume_storage: dict[str, Storage | None] = {}
+        # Label sets of open volumes: (volume id, name) -> labels (one object per set, so its lock serialises saves).
+        self._labels: dict[tuple[str, str], SeriesLabels] = {}
         self._lock = threading.Lock()
 
     def open(
@@ -402,6 +406,7 @@ class DatasetStore:
             ).id
         with self._lock:
             self._volumes[volume_id] = (series, planes)
+            self._volume_storage[volume_id] = storage
         return volume_id
 
     def volume(self, volume_id: str) -> tuple[VolumeSeries, dict[str, str]]:
@@ -430,6 +435,22 @@ class DatasetStore:
             "steps": [jsonable(series.info(t)) for t in range(series.shape[0])],
             "planes": {plane: self.info(self.get(dataset_id)) for plane, dataset_id in planes.items()},
         }
+
+    def labels(self, volume_id: str, name: str) -> SeriesLabels:
+        """Label set `name` of an open volume (opened once, created in the stores when first saved).
+
+        Raises:
+            NotFoundError: If no such volume is open.
+            PdXrayError: If the name is invalid.
+        """
+        series, _ = self.volume(volume_id)
+        with self._lock:
+            found = self._labels.get((volume_id, name))
+        if found is None:
+            created = SeriesLabels(series, name, self._volume_storage.get(volume_id))
+            with self._lock:
+                found = self._labels.setdefault((volume_id, name), created)
+        return found
 
     def close_volume(self, volume_id: str) -> None:
         """Close a volume: its planes, cached chunks and 3D views.
@@ -525,6 +546,9 @@ class DatasetStore:
             for volume_id, (series, planes) in list(self._volumes.items()):
                 if dataset_id in planes.values() and not any(p in self._open for p in planes.values()):
                     del self._volumes[volume_id]
+                    self._volume_storage.pop(volume_id, None)
+                    for key in [k for k in self._labels if k[0] == volume_id]:
+                        del self._labels[key]
                     finished = volume_id, series
         if entry is None:
             raise NotFoundError(f"No open dataset with id '{dataset_id}'.")

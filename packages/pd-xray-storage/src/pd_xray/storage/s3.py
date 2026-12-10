@@ -1,12 +1,14 @@
 """S3 buckets: AWS or S3-compatible services (MinIO, Synology C2, Ceph, …). Needs the `[s3]` extra (boto3).
 
-Folders are key prefixes ending in "/". boto3 clients are thread-safe, so one client serves all threads.
+Folders are key prefixes ending in "/". boto3 clients are thread-safe, so one client serves all threads, but not
+fork-safe: a forked child process (e.g. a PyTorch DataLoader worker) makes its own client on first use.
 """
 
 import base64
 import contextlib
 import hashlib
 import logging
+import os
 from collections import deque
 from collections.abc import Callable
 from concurrent.futures import Future, ThreadPoolExecutor
@@ -94,7 +96,19 @@ class S3Storage(Storage):
             s3={"addressing_style": "path"} if endpoint_url else None,  # most S3-compatible services need it
             request_checksum_calculation="when_required",  # uploads send Content-MD5, which every service accepts
         )
-        self._client = session.client("s3", endpoint_url=endpoint_url, config=config)
+
+        def new_client() -> Any:
+            return session.client("s3", endpoint_url=endpoint_url, config=config)
+
+        self._new_client = new_client
+        self._own_client, self._pid = self._new_client(), os.getpid()
+
+    @property
+    def _client(self) -> Any:
+        """This process's client: a forked child must not share the parent's open connections."""
+        if self._pid != os.getpid():
+            self._own_client, self._pid = self._new_client(), os.getpid()
+        return self._own_client
 
     @property
     def url(self) -> str:

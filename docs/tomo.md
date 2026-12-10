@@ -351,8 +351,15 @@ Remaining artefacts: thin streak on the rotation axis (whole height), weak horiz
 (time axis = the chosen tomograms; see io docs "Volumes as OME-Zarr") plus preview TIFFs. Install with
 `pip install "./packages/pd-xray-tomo[pipeline]"` (CIL from conda as above).
 
+**Before a new series:** run `examples/pd-xray-tomo/explore_series.ipynb` (set section 0, run all). It checks
+angles/tomograms, every dark and flat (histograms, off frames), bad pixels, air columns and flux, bad projections,
+row bands, zingers (k sweep), Paganin width (CNR vs edge width), rings, centre (sweep, tilt), several tomograms over
+the series (flux, centre, middle slices), the value range for the whole series and the sample size; optionally the
+beam in every tomogram. It writes the suggested config (`CONFIG_OUT`, each value with its reason) and runs the dry
+run. Thresholds of the checks are in section 0.
+
 ```bash
-cp examples/pd-xray-tomo/reconstruct_series.yaml my_run.yaml     # edit: storage, paths, P, time steps, values
+cp examples/pd-xray-tomo/reconstruct_series.yaml my_run.yaml     # or the explore notebook's suggested config
 pd-xray-tomo reconstruct my_run.yaml --dry-run                   # checks, size vs free space, time estimate
 tmux new -s recon                                                # survives logging out
 pd-xray-tomo reconstruct my_run.yaml --log my_run.log            # asks for the NAS password, then runs
