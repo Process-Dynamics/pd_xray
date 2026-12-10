@@ -1,0 +1,25 @@
+cff-version: 1.2.0
+message: "If you use this software, please cite it as below."
+title: "pd_xray: an X-ray radiography and tomography toolkit"
+abstract: >-
+  pd_xray is a toolkit for viewing, processing and reconstructing large X-ray
+  radiography and tomography datasets, as independently installable Python
+  packages and a web app built on top of them.
+type: software
+authors:
+  - family-names: Bozkurt
+    given-names: Mehmet Emre
+    affiliation: "University of Oxford"
+    orcid: "https://orcid.org/0009-0001-3581-5213"
+version: 0.2.0
+date-released: 2026-10-27
+license: MIT
+repository-code: "https://github.com/Process-Dynamics/pd_xray"
+url: "https://github.com/Process-Dynamics/pd_xray"
+keywords:
+  - X-ray radiography
+  - X-ray tomography
+  - computed tomography
+  - image processing
+  - synchrotron
+  - Python

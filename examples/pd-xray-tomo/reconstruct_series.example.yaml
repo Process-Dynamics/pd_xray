@@ -1,0 +1,62 @@
+# Tomography series reconstruction config -- TEMPLATE.
+#
+# Copy this file, replace every placeholder (host, user, paths, datasets) with your own, then run:
+#   pd-xray-tomo reconstruct my_reconstruct.yaml --dry-run        # check shapes, angles, output and size
+#   pd-xray-tomo reconstruct my_reconstruct.yaml --log run.log    # the real run
+#
+# Every key below the storage entries is required unless marked "optional".
+
+input:
+  storage: {type: sftp, host: nas.example, port: 22, user: you, root: /path/to/experiment}
+  # host_key: "SHA256:..."   optional, for a host not in ~/.ssh/known_hosts; key_file: optional instead of a password
+  # or {type: local, root: /path/to/experiment}  or  {type: s3, bucket: my-bucket, profile: my-profile}
+  scan_file: scan/scan.h5
+
+output:
+  storage: same                     # or {type: local, root: /path/to/output}, {type: s3, bucket: ..., profile: ...}
+  zarr_path: scan/recon/scan_series.zarr
+  preview_path: null                # optional; null: <zarr_path without .zarr>_previews, "": no previews
+  levels: 3                         # optional: extra resolution levels (½, ¼, ⅛) for viewing
+  resume: true                      # optional: continue a stopped run (finished tomograms are kept, not redone)
+  overwrite: false                  # optional: REPLACE an existing store
+  workers: 8                        # optional: chunks written in parallel
+
+series:
+  projections_per_tomogram: 960     # P: projections in one tomogram (null: the whole file is one tomogram)
+  time_steps: "all"                 # "all", "4", "0,3,9", "start:step:stop" (stop included; 0 = first tomogram)
+  projections_used: ":"             # within each tomogram (Python slice); e.g. "1:" to drop a bad first projection
+
+references:
+  dark_frames: ":"                  # which frames to average (Python slice), counted over all dark files, in order
+  flat_frames: ":"                  # drop frames taken before the beam is fully on, e.g. "1:"
+  dark_files: null                  # null = in scan_file; or a file, a folder (all .h5 in it), or a list of files
+  flat_files: null                  # e.g. references/references.h5   or   [references/pre.h5, references/post.h5]
+  dark_dataset: null                # dataset in those files; null = same name as in scan_file
+  flat_dataset: null
+
+corrections:
+  detector_max: 4095                # highest valid detector value (e.g. 4095 for a 12-bit camera)
+  pixel_defects: true               # fill hot/weak/saturated/outlier pixels from neighbours
+  projection_defects: true          # fill row bands found in each tomogram
+  zinger_k: 5.0                     # Poisson sigmas for zinger removal; null: off
+  read_noise: true                  # add the darks' temporal std to the zinger sigma
+  air_columns: [[5, 50], [2004, 2013]]   # column ranges that are air in every projection (flux normalisation)
+  paganin_px: 3.0                   # Paganin phase-retrieval width in px (sweep per sample); 0: off
+  rings: {decNum: 4, wname: db10, sigma: 1.5}   # ring removal; null: off
+  pad: 256                          # edge-value padding before FBP against the bright rim; 0: off
+
+reconstruction:
+  angle_unit: degree
+  filter: shepp-logan
+  cutoff: 1.0
+  centre_offset: null               # centre-of-rotation offset in px; null: found for every tomogram
+  voxel_size_um: 1.1                # detector pixel size
+  value_range: null                 # [low, high] 1/pixel for the series; null: measured on the first tomogram
+  slab_rows: 128                    # optional: rows per slab (GPU memory); a multiple of preview_step
+  centre_rows: 16                   # optional
+  range_margin: 0.25                # optional
+
+previews:
+  preview_view: [25, -60]           # optional: elevation, azimuth of the 3D view
+  preview_radius_um: null           # optional; null: half the width minus the centre offset
+  preview_step: 4                   # optional: binning for the 3D view

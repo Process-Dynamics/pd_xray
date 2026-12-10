@@ -227,3 +227,7 @@ notebooks/visualisations/
 *.edf
 *.tif
 *.tiff
+
+examples/*
+
+*.yaml
