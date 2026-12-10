@@ -365,6 +365,10 @@ tmux new -s recon                                                # survives logg
 pd-xray-tomo reconstruct my_run.yaml --log my_run.log            # asks for the NAS password, then runs
 ```
 
+- S3 instead of the NAS: `storage: {type: s3}` (input and/or output). Asked at the start: endpoint URL, bucket, folder
+  (`prefix`; any given in the file isn't asked) and the access/secret keys (not with `profile:`). Nothing secret is
+  stored; the dry run prints endpoint, bucket and folder.
+
 - Every value that changes the data must be in the file (no silent defaults). `time_steps`: "all", "4", "0,3,9",
   "start:step:stop" (stop included; 0 = projections 0…P−1). `projections_used` counts within each tomogram.
 - Darks/flats elsewhere (series): `dark_files` / `flat_files` = a file, a folder (all its .h5, natural order) or a

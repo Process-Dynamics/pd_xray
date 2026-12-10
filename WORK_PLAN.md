@@ -79,6 +79,8 @@ and real-NAS/S3 checks (need bucket access, D12).
   - **5.7b** volume storage: `pd_xray.io.omezarr` (`OmeZarrWriter`/`open_omezarr`; extra `[zarr]` = numcodecs;
     zarr-python 3 dev-only for tests). OME-Zarr v2, (t,z,y,x), 128³ chunks, uint16 scale/offset, Blosc zstd, ½–⅛
     levels. Synology works; real S3 = user.
+  - **5.7d** S3 in the series run [~]: `{type: s3}` in a config asks for endpoint, bucket, folder (unless given) and
+    keys (unless `profile`); dry run prints them. `explore_series.ipynb` asks both storages at the start.
   - **5.7c** series pipeline: tomo `pipeline` (`SeriesConfig`, `plan_series` dry run, `reconstruct_series`),
     `previews`, `cli` (`pd-xray-tomo reconstruct CONFIG [--dry-run] [--log]`). Open: grow one store per scan (vs new
     zarr_path for new time steps); slab-edge Paganin margin ≤ 3e-5; SFTP free-space may be unknown; decisions await OK.

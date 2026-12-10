@@ -62,7 +62,10 @@ All six packages are released together, with the same version, each requiring it
 
 3. Tag the commit (`vX.Y.Z`), create a GitHub release for the tag, and attach the six `dist/*.whl` files.
    `dist/` is ignored by git; the wheels live only in the release.
-4. Update the version in the README and [installation](installation.md) links (`expanded_assets/vX.Y.Z`).
+4. Update `version` (and `date-released`) in `CITATION.cff`.
+
+The README and [installation](installation.md) need no per-release edits: the release badge and "latest release" link
+are dynamic, and the install snippets use a `VERSION=` placeholder the user sets.
 
 Users then install with `--find-links` (see [installation](installation.md#from-a-release-other-projects)).
 

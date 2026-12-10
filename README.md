@@ -11,7 +11,7 @@
 <p align="center">
   <img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-yellow.svg">
   <img alt="Python 3.10–3.12" src="https://img.shields.io/badge/python-3.10--3.12-blue">
-  <img alt="Release v0.2.0" src="https://img.shields.io/badge/release-v0.2.0-blue">
+  <a href="https://github.com/Process-Dynamics/pd_xray/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/Process-Dynamics/pd_xray?sort=semver"></a>
 </p>
 
 ---
@@ -22,8 +22,8 @@ Two ways to use it:
 - **Web app** — browse files, scrub frames, try processing live, run it on the whole dataset.
 - **Python packages** — the same reading, processing, storage and tomography functions for scripts and notebooks.
 
-Linux, macOS, Windows (WSL); Python 3.10–3.12. Latest release:
-[v0.2.0](https://github.com/Process-Dynamics/pd_xray/releases/tag/v0.2.0).
+Linux, macOS, Windows (WSL); Python 3.10–3.12. See the
+[latest release](https://github.com/Process-Dynamics/pd_xray/releases/latest).
 
 ## What it does
 
@@ -85,10 +85,12 @@ Six packages share the `pd_xray` namespace. Install only what you need; each pul
 | `pd-xray-core` | `pd_xray.core` | Axis names, progress, cancelling, errors | |
 | `pd-xray-server` | `pd_xray.server` | The web app (`pd-xray serve`) | |
 
-Not on PyPI; point pip at a release:
+Not on PyPI; point pip at a release. Set `VERSION` to the current tag (the badge above, or the
+[Releases](https://github.com/Process-Dynamics/pd_xray/releases/latest) page):
 
 ```bash
-REL=https://github.com/Process-Dynamics/pd_xray/releases/expanded_assets/v0.2.0
+VERSION=0.2.0   # the release you want
+REL=https://github.com/Process-Dynamics/pd_xray/releases/expanded_assets/v$VERSION
 pip install --find-links $REL "pd-xray-io[hdf5,tiff]" pd-xray-processing
 ```
 

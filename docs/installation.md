@@ -50,16 +50,20 @@ them.
 Each GitHub release has the six packages as wheels. The packages aren't on PyPI, so point pip at the release's
 files with `--find-links`; their dependencies (NumPy, h5py, …) come from PyPI as usual:
 
+Set `VERSION` to the release you want (see the [Releases](https://github.com/Process-Dynamics/pd_xray/releases/latest)
+page for the current tag):
+
 ```bash
-REL=https://github.com/Process-Dynamics/pd_xray/releases/expanded_assets/v0.2.0
+VERSION=0.2.0
+REL=https://github.com/Process-Dynamics/pd_xray/releases/expanded_assets/v$VERSION
 pip install --find-links $REL "pd-xray-io[hdf5,tiff]"          # e.g. read HDF5 and TIFF only (pulls pd-xray-core)
 pip install --find-links $REL pd-xray-processing "pd-xray-storage[sftp]"
 pip install --find-links $REL pd-xray-server                   # the whole web app
 ```
 
-In another project's `requirements.txt`, put `--find-links https://github.com/…/expanded_assets/v0.2.0` on the first
-line, then e.g. `pd-xray-io[hdf5]~=0.2.0`. The packages require each other at the same minor version, so a release's
-packages always install together.
+In another project's `requirements.txt`, put `--find-links https://github.com/…/expanded_assets/vX.Y.Z` on the first
+line (a real release tag), then e.g. `pd-xray-io[hdf5]~=X.Y.Z`. The packages require each other at the same minor
+version, so a release's packages always install together.
 
 ## Only the libraries, from a clone
 

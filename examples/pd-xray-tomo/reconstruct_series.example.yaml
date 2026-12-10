@@ -9,11 +9,12 @@
 input:
   storage: {type: sftp, host: nas.example, port: 22, user: you, root: /path/to/experiment}
   # host_key: "SHA256:..."   optional, for a host not in ~/.ssh/known_hosts; key_file: optional instead of a password
-  # or {type: local, root: /path/to/experiment}  or  {type: s3, bucket: my-bucket, profile: my-profile}
+  # or {type: local, root: /path/to/experiment}  or  {type: s3}: asks for the endpoint URL, bucket, folder and keys
+  # (any of endpoint_url / bucket / prefix given here isn't asked; with profile: my-profile no keys are asked)
   scan_file: scan/scan.h5
 
 output:
-  storage: same                     # or {type: local, root: /path/to/output}, {type: s3, bucket: ..., profile: ...}
+  storage: same                     # or {type: local, root: /path/to/output}, {type: s3}
   zarr_path: scan/recon/scan_series.zarr
   preview_path: null                # optional; null: <zarr_path without .zarr>_previews, "": no previews
   levels: 3                         # optional: extra resolution levels (½, ¼, ⅛) for viewing
