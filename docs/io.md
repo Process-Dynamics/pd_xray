@@ -12,7 +12,7 @@ Formats: HDF5 (`.h5 .hdf5 .hdf .nxs`), TIFF (single and multi-page, BigTIFF), PN
 Every reader returns a `Dataset`: a lazy array. Nothing is read until you index it, and then only that region.
 
 ```python
-ds = open_dataset("data/pr_110_proj_0040.h5", dataset="projections")
+ds = open_dataset("data/scan.h5", dataset="projections")
 ds.shape, ds.dtype, ds.axes        # (500, 512, 512), float32, ('frame', 'y', 'x')
 ds.nbytes                          # uncompressed size in bytes
 ds.metadata                        # file and dataset attributes as plain Python values
@@ -80,8 +80,8 @@ img.metadata.get("tiff_orientation")               # TIFF orientation tag, recor
 ## Folders of single images (sequences)
 
 ```python
-images = open_sequence("data/24_I20231030_1/0042", "*_img.tif")   # natural order: 2, 10, 100
-darks = open_sequence("data/24_I20231030_1/0042/dar")             # every image file in the folder
+images = open_sequence("data/scan", "*_img.tif")                  # natural order: 2, 10, 100
+darks = open_sequence("data/scan/dar")                            # every image file in the folder
 files = open_sequence(["a.tif", "c.tif", "b.tif"])                # explicit list, kept in this order
 images.files[0], images[0].shape
 ```
@@ -98,17 +98,17 @@ zarr-python open it). Written directly with numcodecs, so it runs on Python 3.10
 ```python
 from pd_xray.io.omezarr import OmeZarrWriter, open_omezarr
 
-with OmeZarrWriter("recon/067.zarr", (n_steps, 2016, 2016, 2016), 1.1, (low, high), storage=nas) as writer:
+with OmeZarrWriter("recon/volume.zarr", (n_steps, nz, ny, nx), voxel_um, (low, high), storage=nas) as writer:
     for t in range(n_steps):
-        for z0 in range(0, 2016, 128):
+        for z0 in range(0, nz, 128):
             writer.write(t, slab)          # (rows, y, x) float, top to bottom
         writer.finish(t)                   # recorded in "time_steps_done"
-with open_omezarr("recon/067.zarr", level=0, storage=nas) as volume:
+with open_omezarr("recon/volume.zarr", level=0, storage=nas) as volume:
     xz = volume.values(volume[0, :, 1008])  # reads only the chunks needed, in parallel
 ```
 
-Keep `(low, high)` the same for a series; values outside are clipped (`writer.clipped`). 067: 13 GB per tomogram
-with levels (33 GB float32), error ≤ half a step (≈ 5e-8 1/pixel, noise 3e-5).
+Keep `(low, high)` the same for a series; values outside are clipped (`writer.clipped`). uint16 with scale/offset is
+roughly a third the size of float32 and accurate to about half a quantisation step, well below the noise.
 
 Labels (from the Labelling page) are in the same store, `labels/<name>/0`: (t, z, y, x) uint8, one chunk per xy
 slice, 0 = not labelled (OME-Zarr "image-label": colours and class names; napari shows them).
@@ -116,7 +116,7 @@ slice, 0 = not labelled (OME-Zarr "image-label": colours and class names; napari
 ```python
 from pd_xray.io.omezarr import LabelClass, open_labels
 
-labels = open_labels("recon/067.zarr", "manual", storage=nas)    # create=True makes a new set
+labels = open_labels("recon/volume.zarr", "manual", storage=nas)    # create=True makes a new set
 labels.classes                                                    # [LabelClass(1, "Al", (r, g, b, a), locked), ...]
 for t, z in labels.labelled:                                      # saved slices
     image, mask = volume.values(volume[t, z]), labels.read_slice(t, z)

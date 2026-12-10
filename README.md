@@ -60,7 +60,8 @@ current frame. **Save…** writes a pipeline file; **Run…** applies it to the 
 <img src="docs/images/radiography.png" alt="Radiography page" width="820">
 
 **Tomography** — open raw HDF5 projections, cut into tomograms, flat/dark correct. Switch Projections / Sinogram to
-check the centre and rings. Series reconstruction runs from the CLI ([`pd_xray.tomo`](docs/tomo.md)).
+check the centre and rings. Series reconstruction runs from the CLI and needs extra dependencies (CIL + ASTRA) — see
+the [reconstruction guide](docs/reconstruction_pipeline.md).
 
 <img src="docs/images/tomography.png" alt="Tomography page" width="820">
 
@@ -113,7 +114,7 @@ convert(map_frames(ds, pipeline, workers=8), "out/processed.tif", progress=print
 | [`pd_xray.io`](docs/io.md) | Opening files lazily, writing, converting |
 | [`pd_xray.processing`](docs/processing.md) | Operations, pipelines, processing whole datasets |
 | [`pd_xray.tomo`](docs/tomo.md) | Scans, tomograms, angles, darks/flats, reconstruction |
-| [Reconstruction pipeline](docs/reconstruction_pipeline.md) | Default raw-to-volume pipeline, phase vs attenuation |
+| [Reconstruction guide](docs/reconstruction_pipeline.md) | Reconstruct a series: install deps, explore, dry-run, full run |
 | [`pd_xray.storage`](docs/storage.md) | Local, NAS, S3 storage, copying, the CLI |
 | [`pd_xray.core`](docs/core.md) | Axes, progress, cancelling, errors |
 | [Development](docs/development.md) | Tests, rebuilding the UI, releases |

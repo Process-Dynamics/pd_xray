@@ -61,8 +61,8 @@ loads them: give it a function that turns a location into a frame. `pd_xray.io.r
 from pd_xray.io import open_sequence, reference_frames
 from pd_xray.processing import average_frames
 
-scan = "data/24_I20231030_1/0042"
-pipeline = Pipeline([Step("flat_field", {"dark": "dar", "flat": ["flat/0042__000010_img.tif"]})])
+scan = "data/scan"
+pipeline = Pipeline([Step("flat_field", {"dark": "dar", "flat": ["flat/flat_0010.tif"]})])
 pipeline.references            # what still needs loading
 corrected = pipeline.resolve(lambda ref: average_frames(reference_frames(ref, base=scan)))
 out = corrected(open_sequence(scan, "*_img.tif")[0])
@@ -89,9 +89,9 @@ steps:
   enabled: true
 - op: flat_field
   params:
-    dark: data/24_I20231030_1/0042/dar
+    dark: data/scan/dar
     flat:
-    - data/24_I20231030_1/0042/flat/0042__000010_img.tif
+    - data/scan/flat/flat_0010.tif
   enabled: true
 - op: rotate
   params:

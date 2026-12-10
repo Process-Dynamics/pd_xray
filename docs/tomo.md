@@ -23,7 +23,7 @@ from pathlib import Path
 
 from pd_xray.tomo import average_references, count_projections, flat_field_correct, open_tomo_series
 
-exp = Path("/data/26_20260467_1/030_BN_Al5Cu_TiB2_RT_LQ")
+exp = Path("/data/experiment/scan")
 number = lambda p: int(re.search(r"prj(\d+)", p.name).group(1))        # prj2 before prj10
 files = sorted(exp.glob("*_prj*.h5"), key=number)
 
@@ -186,7 +186,7 @@ convert(corrected, "out/absorption.tif", frames=0)                       # one t
 ### Virtual datasets (one small file per tomogram)
 
 A file can hold no data itself: its dataset is an HDF5 *virtual dataset* pointing at other files (e.g.
-`./_device_data/GigaFRoST/…_prj.h5`). HDF5 looks for those next to the file, and reads parts it can't find as 0
+`./sources/…_prj.h5`). HDF5 looks for those next to the file, and reads parts it can't find as 0
 **without an error**. `pd_xray.tomo` therefore checks first and raises `TomoLayoutError` naming the missing files.
 In io: `missing_virtual_sources(h5_dataset, file_path)`.
 
@@ -203,12 +203,12 @@ file (virtual datasets, see above):
 from pd_xray.storage import S3Storage, SFTPStorage, LocalStorage, copy
 
 nas = SFTPStorage("nas.lab", "alice", root="/volume1/xray")  # SSH key/agent, or password=
-with open_tomo_scan("tomcat/raw/067_…/067_….h5", storage=nas) as scan:
+with open_tomo_scan("scan/scan.h5", storage=nas) as scan:
     sino = scan.projections[:, 1030]  # reads only that row of every frame
 
 # Writing to S3: HDF5 writes locally, then copy (multipart, resumable, size-checked).
 s3 = S3Storage("bucket", endpoint_url="https://s3.lab", profile="lab")
-copy(LocalStorage("/data1/recon"), "067_….h5", s3, "recon/067_….h5", verify=True)
+copy(LocalStorage("/data/recon"), "volume.h5", s3, "recon/volume.h5", verify=True)
 ```
 
 Projections spread over files (time series):
@@ -217,7 +217,7 @@ Projections spread over files (time series):
 from pd_xray.storage import SFTPStorage
 
 nas = SFTPStorage("nas.lab", "alice", root="/volume1/xray")
-files = sorted((e.path for e in nas.list("d2/26_20260467_1/exp/_device_data/GigaFRoST") if "_prj" in e.name),
+files = sorted((e.path for e in nas.list("experiment/scan/projections") if "_prj" in e.name),
                key=lambda p: int(re.search(r"prj(\d+)", p).group(1)))
 layout, counts, frame, dtype = count_projections(files, storage=nas)
 series = open_tomo_series(files, layout, nas, projections_per_tomogram=960, counts=counts)
@@ -313,37 +313,34 @@ with open_tomo_scan("scan_tomo.h5") as scan:          # one tomogram; for a seri
   central disc (algotom, radial background; dev env only), padding and sample crop (CIL `Padder`, `Slicer`,
   a sample-only `ImageGeometry` from `SAMPLE_DIAMETER_MM` + centre), FBP/SIRT/TV, slice denoising; metrics (noise,
   CNR, edge σ, rings inner/outer, central bump, time), a CNR vs sharpness plot per stage, and full-slice + polar
-  views (WORK_PLAN 5.7).
+  views.
 - **Scripts:** `examples/pd-xray-tomo/reconstruct.py file.h5 --angle-unit degree --centre auto --only-centre`, then
   `--centre <offset> -o volume.h5` (darks/flats from the file, or `--darks/--flats` files; `--rows 900:1100`).
   No corrections there yet; the full corrected run is `examples/pd-xray-tomo/reconstruct_corrected.py`.
 
-### Default reconstruction (067_Al5CuFeSi_01_RT_LQ, 2026-12-04)
+### Default reconstruction
 
-The improved settings, to become the defaults (`reconstruct_corrected.py`; also stored as volume attributes).
-Flowchart and contrast notes: [reconstruction_pipeline.md](reconstruction_pipeline.md).
-Output: `/data1/bozkurt/tomcat/recon/067_Al5CuFeSi_01_RT_LQ_paganin3.h5`, 2016³ float32 (1/pixel), 660 s.
+The settings used by `reconstruct_corrected.py` (also stored as volume attributes). Flowchart and contrast notes:
+[reconstruction_pipeline.md](reconstruction_pipeline.md). Values below are the typical defaults; tune them per scan
+with the sweep notebook.
 
-| Step | Setting | Why / found how |
+| Step | Setting | Purpose |
 |---|---|---|
-| Darks | mean of frames 2: (`mean_frames`); per-pixel std = `read_noise` | frames 0, 1 bad |
-| Flats | mean of frames 1: | frame 0 bad |
-| Projections | 1: (959 of 960), angles from the file in degrees (11.34–191.22°) | frame 0 bad |
-| Bad pixels | `find_defects(dark, flat, detector_max=4095)` (hot_sigma 10, weak_fraction 0.2, outlier_sigma 8) | 82 hot + 15 dead + weak/outliers |
-| Row bands | `find_projection_defects(select=1:)` (step 8, threshold 0.03, min_width 64, window 15) | rows 952–953, 1006–1009, 1062–1063, 1078; caused the central disc |
-| Filling | all defects: vertical linear interpolation (`fill_defects`) in projections, darks, flats | 7147 px |
-| Zingers | `zinger_k=5` Poisson σ (+ read noise) above the 3x3 median → median | sweep k 8/5/3 |
+| Darks | mean of the good dark frames (`mean_frames`); per-pixel std = `read_noise` | drop any bad leading frames |
+| Flats | mean of the good flat frames | drop any bad leading frames |
+| Projections | drop bad leading frames; angles from the file, in degrees | |
+| Bad pixels | `find_defects(dark, flat, detector_max=...)` (hot_sigma 10, weak_fraction 0.2, outlier_sigma 8) | hot, dead, weak, saturated and flat-outlier pixels |
+| Row bands | `find_projection_defects(select=1:)` (step 8, threshold 0.03, min_width 64, window 15) | detector row bands that cause a central disc |
+| Filling | all defects: vertical linear interpolation (`fill_defects`) in projections, darks, flats | |
+| Zingers | `zinger_k` Poisson σ (+ read noise) above the 3x3 median → median | typical k 3–8 |
 | Transmission | T = (P − D)/(F − D); unlit pixels T = 1 | |
-| Flux | `air_columns` 5:50 and 2004:2013: each projection / its mean air T | projections are 0.33 of flats, drifting |
-| Paganin | CIL `PaganinProcessor`, filter only, width 3 px (α = 9 px²), edge pad 18 px, then −ln | CNR ×5–8; 3 px sharpest, 5 px cleaner (user) |
+| Flux | `air_columns` at the detector edges: each projection / its mean air T | removes offset and drift |
+| Paganin | CIL `PaganinProcessor`, filter only, empirical width (e.g. 3 px), then −ln | raises CNR; wider blurs edges |
 | Rings | CIL `RingRemover` decNum 4, db10, σ 1.5 per sinogram | stronger settings remove signal |
-| Padding | 256 columns of edge values on each side of the sinogram | against the bright rim |
-| FBP | CIL + ASTRA (GPU), parallel beam, Shepp-Logan, cutoff 1.0 | filters look alike |
-| Centre | −1.74 px (axis column 1005.76), `find_centre(method="mirror")` | −1.71…−1.77 over height: no tilt |
-| Slabs | 96 rows + `row_margin` | = one block (tested) |
-
-Remaining artefacts: thin streak on the rotation axis (whole height), weak horizontal texture. Open: Paganin 3 vs
-5 px, algotom stripe removal (halves inner rings, ~5 % CNR cost).
+| Padding | edge-value columns on each side of the sinogram (e.g. 256) | against the bright rim |
+| FBP | CIL + ASTRA (GPU), parallel beam, Shepp-Logan, cutoff 1.0 | |
+| Centre | `find_centre(method="mirror")` (offset px from the detector centre) | automatic; check by eye |
+| Slabs | rows per slab + `row_margin` | a slab equals one processing block |
 
 ### Series reconstruction from a config file (overnight runs)
 
@@ -388,10 +385,9 @@ Reconstructed series (`.zarr`): web app, Volumes page ([web app](web_app.md#volu
 `pd_xray.tomo.volumes.open_volume_series([a.zarr, b.zarr], storage)` → `.read(t, level, z, y, x)` (float32, 1/pixel),
 `.tomograms`, `.info(t)`.
 
-HDF5 volumes from the single-tomogram scripts: a 2016³ float32 volume is 33 GB, stored one slice per chunk: xy slices
-are fast, side views read the whole file.
-Planned: full-resolution volumes in 3D chunks (WORK_PLAN 5.8). User: keep full resolution; reduce only when the
-science allows. Binned copies (mean of f³ blocks) are a quick look only:
+HDF5 volumes from the single-tomogram scripts are stored one slice per chunk, so xy slices are fast but side views
+read the whole file (a full-resolution float32 volume can be tens of GB). Binned copies (mean of f³ blocks) are a
+quick look only:
 
 ```bash
 python examples/pd-xray-tomo/bin_volume.py vol.h5 --factors 2 4 --pixel-um 1.1 --tiff   # vol_bin2/4.h5 (+ .tif)
@@ -400,7 +396,7 @@ python examples/pd-xray-tomo/view_volumes.py vol_bin4.h5 --3d                   
 python examples/pd-xray-tomo/view_volumes.py vol.h5 --crop 900:1100,400:1600,400:1600 --pixel-um 1.1
 ```
 
-- **napari** (no longer in `pd-xray-dev`, removed 2026-12-06: it needs zarr 3; install it separately): layers are read lazily; one shared contrast (0.5–99.8 percentiles of the first
+- **napari** (install it separately; it needs zarr 3): layers are read lazily; one shared contrast (0.5–99.8 percentiles of the first
   volume, or `--contrast lo hi`) so variants compare fairly; µm scale from `voxel_size_um`; `--labels` overlays a
   segmentation. In the viewer: "Roll dimensions"/"Transpose" for xz/yz, "Toggle 2D/3D", rendering mip/iso.
 - **Remote workstation:** napari needs OpenGL; over `ssh -X` it opens but is too slow to use (tested). Copy the bin-4/bin-2 files to your

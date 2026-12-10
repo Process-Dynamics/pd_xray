@@ -15,9 +15,15 @@ pd-xray serve --root /path/to/data
 `environment.yml` pins every dependency to an exact version (NumPy 1.26.4, matching the lab's Jetson) and installs
 all six packages from the `packages/` folder. The web UI is already built; Node isn't needed.
 
-Reconstruction (`pd_xray.tomo`, CIL + ASTRA) is not on PyPI and not in `environment.yml`. Add it with
-`conda install -c conda-forge -c ccpi cil=26.0.0 astra-toolbox=2.5.0 matplotlib-base` (x86 with an NVIDIA GPU;
-`environment-dev.yml` includes it). See [tomo.md](tomo.md#8-reconstruction-cil-gpu).
+Reconstruction (`pd_xray.tomo`, CIL + ASTRA) is not on PyPI and not in `environment.yml`. Add it, plus the
+`matplotlib` and `jupyterlab` the exploration notebook needs, with:
+
+```bash
+conda install -c conda-forge -c ccpi cil=26.0.0 astra-toolbox=2.5.0 matplotlib-base jupyterlab
+```
+
+(x86 with an NVIDIA GPU; `environment-dev.yml` includes CIL + ASTRA.) Then follow the
+[reconstruction guide](reconstruction_pipeline.md). Reconstruction internals: [tomo.md](tomo.md#8-reconstruction-cil-gpu).
 
 `pip check` reports "imagecodecs 2026.8.16 has requirement numpy>=2.1": harmless. conda-forge builds it to run on
 NumPy 1.26 (compressed TIFFs read fine), and no release that allows NumPy 1.x fits with hdf5plugin 7.1.0.

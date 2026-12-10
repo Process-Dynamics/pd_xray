@@ -1,6 +1,6 @@
 # Development
 
-Plan and decisions: [`WORK_PLAN.md`](../WORK_PLAN.md). Rules for code and AI assistants: [`CLAUDE.md`](../CLAUDE.md).
+Rules for code and AI assistants: [`CLAUDE.md`](../CLAUDE.md).
 
 ## Environment
 
