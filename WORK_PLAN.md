@@ -123,9 +123,13 @@ and real-NAS/S3 checks (need bucket access, D12).
 
 ## Decisions log (compressed; newest first)
 
-- 2026-12-11: D15 `install.py` (repo root, stdlib only) = one-command setup/update for users: finds conda or
+- 2026-12-11: D15 two stdlib-only scripts at repo root + shared `_setup_common.py` (colours, questions, spinner,
+  conda/env lookup): `install.py` (asks Standard/Developer + reconstruction, shows a plan, logs to
+  `~/.cache/pd-xray/install.log`) and `run.py` (picks a pd_xray env, opens an activated bash/zsh; warns if none).
+  `install.py` details: finds conda or
   installs Miniforge, detects platform + driver CUDA, builds env from `environment*.yml` + CIL/ASTRA (conda or
-  source), checks a GPU FBP. No GPU / Jetson → no reconstruction. SciPy FBP filtering only where CIL lacks IPP (x86
+  source), checks a GPU FBP, writes `<env>/etc/pd-xray-setup.json`; re-run asks "update?" (default no), `--update`
+  skips the question. No GPU / Jetson → no reconstruction. SciPy FBP filtering only where CIL lacks IPP (x86
   unchanged); `test_scipy_filtering_matches_cil_ipp` checks equality on x86. Tested on DGX Spark (aarch64): dev +
   user modes, 202 tests pass.
 - 2026-12-06: Volumes = OME-Zarr v2, uint16 scale/offset, 128³ chunks, Blosc zstd, ½–⅛ levels, written on numcodecs

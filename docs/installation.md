@@ -7,8 +7,8 @@ Needs git and Python 3. Linux or macOS (Windows: install Miniforge first, run it
 ```bash
 git clone https://github.com/Process-Dynamics/pd_xray.git
 cd pd_xray
-python3 install.py          # --dev: developer env; --name NAME; --no-reconstruction; --help
-conda activate pd-xray
+python3 install.py          # once (asks Standard/Developer, GPU reconstruction); --help for flags
+python3 run.py              # each time: a terminal with the env active (`exit` leaves it)
 pd-xray serve --root /path/to/data
 ```
 
@@ -16,10 +16,17 @@ pd-xray serve --root /path/to/data
 → creates or updates the env from `environment.yml` (`environment-dev.yml` with `--dev`), adding CIL 26.0.0 + ASTRA
 2.5.0 pinned to that CUDA version, plus matplotlib and JupyterLab → builds CIL from source where conda has no build
 (aarch64, e.g. DGX Spark) → checks imports and a small GPU reconstruction. No NVIDIA driver (or a Jetson): no
-reconstruction, everything else installed. Run it again after `git pull` to update.
+reconstruction, everything else installed. Output goes to `~/.cache/pd-xray/install.log` (`--verbose` shows it).
+After the check passes it writes `<env>/etc/pd-xray-setup.json`; run again, it changes nothing unless you answer
+"update" (an interrupted setup continues). After `git pull`: `python3 install.py --update` (`--rebuild-cil` to
+recompile CIL). Scripts/CI: `--yes` (no questions), `--dev`, `--name`, `--no-reconstruction`.
+
+`run.py` lists the conda envs with pd_xray (asks if several; `--name` picks one), shows what's installed and some
+commands, then opens a new bash/zsh with the env active (a program can't activate conda in its parent shell). No
+pd_xray env: it says so and points to `install.py`. Other shells/Windows: it prints `conda activate NAME`.
 
 On aarch64, CIL is built without Intel IPP (x86 only); `pd_xray.tomo` then does CIL's FBP filtering with SciPy (same
-result, tested against IPP on x86).
+result; `test_scipy_filtering_matches_cil_ipp` compares it with IPP on x86).
 
 ## Conda (manual)
 
@@ -56,7 +63,7 @@ pd-xray serve --help
 
 ### Updating
 
-`python3 install.py` again after `git pull`, or by hand:
+`python3 install.py --update` after `git pull`, or by hand:
 
 ```bash
 cd pd_xray
