@@ -1,0 +1,27 @@
+[build-system]
+requires = ["hatchling>=1.25"]
+build-backend = "hatchling.build"
+
+[project]
+name = "pd-xray-tomo"
+version = "0.2.0"
+description = "Tomography for pd_xray: raw HDF5 scans, tomograms over time, dark/flat references and correction."
+readme = "README.md"
+license = "MIT"
+requires-python = ">=3.10"
+dependencies = [
+    "pd-xray-core~=0.2.0",
+    "pd-xray-io[hdf5]~=0.2.0",
+    "numpy>=1.26.4,<2",
+    "scipy>=1.11",  # preprocessing (median, FFT)
+]
+
+[project.optional-dependencies]
+# `pd-xray-tomo reconstruct`: series reconstruction from a config file (NAS/S3, OME-Zarr, TIFF previews).
+pipeline = ["pd-xray-io[tiff,zarr]~=0.2.0", "pd-xray-storage[sftp,s3]~=0.2.0", "pyyaml>=6.0"]
+
+[project.scripts]
+pd-xray-tomo = "pd_xray.tomo.cli:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/pd_xray"]

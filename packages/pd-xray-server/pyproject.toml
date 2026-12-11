@@ -14,6 +14,7 @@ dependencies = [
     "pd-xray-storage[all]~=0.2.0",
     "pd-xray-io[all]~=0.2.0",
     "pd-xray-processing~=0.2.0",
+    "pd-xray-tomo~=0.2.0",
     "numpy>=1.26.4,<2",
     "fastapi>=0.115,<1",
     "uvicorn>=0.30",

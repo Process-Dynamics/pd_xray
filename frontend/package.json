@@ -17,7 +17,8 @@
   "dependencies": {
     "openseadragon": "6.1.1",
     "react": "19.2.9",
-    "react-dom": "19.2.9"
+    "react-dom": "19.2.9",
+    "react-router": "7.18.5"
   },
   "devDependencies": {
     "@types/react": "19.2.18",

@@ -170,6 +170,9 @@ def test_serves_built_frontend(root: Path, tmp_path: Path, monkeypatch: pytest.M
         assert client.get("/").text == "<html>pd_xray</html>"
         assert client.get("/assets/app.js").status_code == 200
         assert client.get("/api/info").status_code == 200  # API routes still win
+        assert client.get("/tomography").text == "<html>pd_xray</html>"  # UI pages, e.g. after a reload
+        assert client.get("/assets/missing.js").status_code == 404
+        assert client.get("/api/missing").status_code == 404
 
 
 def test_preview_with_folder_and_file_references(client: TestClient, root: Path) -> None:
@@ -486,6 +489,10 @@ def test_remote_datasets_on_a_connection(
     assert listing["sequences"][0]["pattern"] == "img_*.tif"
     inspected = client.get("/api/inspect", params={"path": "scan/a.h5", "connection": "c1"}).json()
     assert [d["name"] for d in inspected["datasets"]] == ["images"]
+    (remote / "scan" / "log.txt").write_text("hello")
+    assert client.get("/api/text", params={"path": "scan/log.txt", "connection": "c1"}).json()["text"] == "hello"
+    tree = client.get("/api/hdf5/tree", params={"path": "scan/a.h5", "connection": "c1"}).json()
+    assert [n["name"] for n in tree["nodes"]] == ["/", "/images"]
     assert client.get("/api/inspect", params={"path": "scan/a.h5"}).status_code == 403  # not a server path
 
     info = client.post("/api/datasets", json={"path": "scan/a.h5", "connection": "c1"}).json()
@@ -524,3 +531,278 @@ def test_remote_datasets_on_a_connection(
     assert client.get(f"/api/datasets/{info['id']}").status_code == 404
     gone = client.post("/api/datasets", json={"path": "scan/a.h5", "connection": "c1"})
     assert gone.status_code == 404 and "connection" in gone.json()["detail"]
+
+
+def test_tomography_series(client: TestClient, root: Path) -> None:
+    keys = np.array([2, 1, 0, 0, 0])  # dark, flat, 3 projections
+    for t in range(2):
+        with h5py.File(root / f"t{t}.h5", "w") as f:
+            f["entry/instrument/detector/data"] = (
+                np.arange(5, dtype=np.uint16)[:, None, None] + 10 * t + np.zeros((1, 6, 8), np.uint16)
+            )
+            f["entry/instrument/detector/image_key"] = keys
+            f["entry/sample/rotation_angle"] = np.array([0.0, 0.0, 0.0, 60.0, 120.0])
+    with h5py.File(root / "other.h5", "w") as f:
+        f["proj"] = np.ones((3, 6, 8), np.uint16)
+    detected = client.get("/api/tomo/layout", params={"path": str(root / "t0.h5")}).json()["layout"]
+    assert detected["kind"] == "nxtomo"
+    assert client.get("/api/tomo/layout", params={"path": str(root / "other.h5")}).json() == {"layout": None}
+
+    info = client.post("/api/tomo", json={"files": [str(root / "t0.h5"), str(root / "t1.h5")]}).json()
+    assert info["axes"] == ["time", "angle", "y", "x"] and info["frame_shape"] == [2, 3]
+    stats = client.get(f"/api/datasets/{info['id']}/frames/1,2/stats").json()
+    assert stats["min"] == stats["max"] == 14
+    scan = client.get(f"/api/datasets/{info['id']}/tomo/1").json()
+    assert (scan["projections"], scan["darks"], scan["flats"]) == (3, 1, 1)
+    assert scan["angles"] == [0.0, 60.0, 120.0] and scan["name"] == "t1.h5"
+
+    with h5py.File(root / "angles.h5", "w") as f:
+        f["rot/theta"] = np.array([1.0, 2.0, 3.0])
+    layout = {**detected, "angles": "rot/theta", "angles_file": str(root / "angles.h5")}
+    info = client.post("/api/tomo", json={"files": [str(root / "t0.h5"), str(root / "t1.h5")], "layout": layout}).json()
+    assert client.get(f"/api/datasets/{info['id']}/tomo/1").json()["angles"] == [1.0, 2.0, 3.0]
+    assert info["options"]["tomo"]["layout"]["angles_file"] == str(root / "angles.h5")
+    outside = {**layout, "angles_file": "/etc/hosts"}
+    assert client.post("/api/tomo", json={"files": [str(root / "t0.h5")], "layout": outside}).status_code == 403
+
+    custom = {"files": [str(root / "other.h5")], "layout": {"data": "proj"}}
+    assert client.post("/api/tomo", json=custom).json()["frame_shape"] == [1, 3]
+    response = client.post("/api/tomo", json={"files": [str(root / "other.h5")]})
+    assert response.status_code == 400 and "no known tomography layout" in response.json()["detail"]
+    assert client.post("/api/tomo", json={"files": [str(root / "nope.h5")]}).status_code == 404
+    with h5py.File(root / "nan.h5", "w") as f:
+        f["v"] = np.array([np.nan, 1.0])
+    tree = client.get("/api/hdf5/tree", params={"path": str(root / "t0.h5")}).json()
+    nodes = {n["name"]: n for n in tree["nodes"]}
+    assert nodes["/entry/instrument/detector/data"]["shape"] == [5, 6, 8]
+    assert nodes["/entry/instrument/detector/image_key"]["value"] == [2, 1, 0, 0, 0]
+    nan = client.get("/api/hdf5/tree", params={"path": str(root / "nan.h5")}).json()
+    assert nan["nodes"][1]["value"] == [None, 1.0]
+
+
+def test_text_files(client: TestClient, root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    (root / "notes.md").write_text("# Scan\nµ = 1", encoding="utf-8")
+    (root / "big.txt").write_bytes(b"a" * (5 * 1024**2 + 10))
+    (root / "bin.json").write_bytes(b"{\0}")
+    (root / "image.tif").write_bytes(b"II*\0")
+    (root / "run.log").write_text("started")
+    (root / "angles.csv").write_text("angle,time\n0.0,0.1\n")
+    for name, expected in (("run.log", "started"), ("angles.csv", "angle,time\n0.0,0.1\n")):
+        assert client.get("/api/text", params={"path": str(root / name)}).json()["text"] == expected
+    text = client.get("/api/text", params={"path": str(root / "notes.md")}).json()
+    assert (text["text"], text["truncated"]) == ("# Scan\nµ = 1", False)
+    big = client.get("/api/text", params={"path": str(root / "big.txt")}).json()
+    assert big["truncated"] and len(big["text"]) == 5 * 1024**2
+    assert "binary" in client.get("/api/text", params={"path": str(root / "bin.json")}).json()["detail"]
+    assert client.get("/api/text", params={"path": str(root / "image.tif")}).status_code == 400
+    assert client.get("/api/text", params={"path": str(root / "none.txt")}).status_code == 404
+
+
+def test_tomograms_across_files(client: TestClient, root: Path) -> None:
+    for i in range(3):  # projection k of file i holds 10 i + k; 15 projections in all
+        with h5py.File(root / f"exp_prj{i}.h5", "w") as f:
+            f["exchange/data"] = np.arange(5, dtype=np.uint16)[:, None, None] + 10 * i + np.zeros((1, 2, 3), np.uint16)
+    files = [str(root / f"exp_prj{i}.h5") for i in range(3)]
+    count = client.post("/api/tomo/count", json={"files": files}).json()
+    assert (count["counts"], count["frame_shape"], count["layout"]["kind"]) == ([5, 5, 5], [2, 3], "data_exchange")
+    body = {"files": files, "projections_per_tomogram": 4, "tomograms": [2, 1], "counts": count["counts"]}
+    info = client.post("/api/tomo", json=body).json()
+    assert info["frame_shape"] == [2, 4] and info["options"]["tomo"]["n_tomograms"] == 3
+    stats = client.get(f"/api/datasets/{info['id']}/frames/1,1/stats").json()  # tomogram 1, projection 1: index 5
+    assert stats["min"] == 10
+    scan = client.get(f"/api/datasets/{info['id']}/tomo/1").json()
+    assert scan["tomogram"] == 1 and [(p["file"], p["start"], p["stop"]) for p in scan["parts"]] == [
+        ("exp_prj0.h5", 4, 5),
+        ("exp_prj1.h5", 0, 3),
+    ]
+    wrong = client.post("/api/tomo", json={**body, "n_tomograms": 4})
+    assert wrong.status_code == 400 and "need 16 projections" in wrong.json()["detail"]
+
+
+def wait_for_job(client: TestClient, job: dict[str, Any]) -> dict[str, Any]:
+    for _ in range(500):
+        job = client.get(f"/api/jobs/{job['id']}").json()
+        if job["state"] in ("done", "failed", "cancelled"):
+            return job
+        time.sleep(0.01)
+    raise AssertionError("job did not finish")
+
+
+def test_tomography_flat_dark_correction(client: TestClient, root: Path) -> None:
+    with h5py.File(root / "prj0.h5", "w") as f:  # projections 0 … 3 hold 65, 120, 175, 230
+        f["exchange/data"] = (10 + 55 * np.arange(1, 5, dtype=np.uint16))[:, None, None] + np.zeros(
+            (1, 2, 3), np.uint16
+        )
+    with h5py.File(root / "dark.h5", "w") as f:
+        f["scan/frames"] = np.full((3, 2, 3), 10, np.uint16)
+    for name, value in (("flat_before.h5", 100), ("flat_after.h5", 120)):  # averaged: 110
+        with h5py.File(root / name, "w") as f:
+            f["scan/frames"] = np.full((2, 2, 3), value, np.uint16)
+    raw = client.post("/api/tomo", json={"files": [str(root / "prj0.h5")], "projections_per_tomogram": 4}).json()
+    body = {
+        "darks": {"files": [str(root / "dark.h5")], "dataset": "scan/frames"},
+        "flats": {"files": [str(root / "flat_before.h5"), str(root / "flat_after.h5")], "dataset": "scan/frames"},
+    }
+    job = wait_for_job(client, client.post(f"/api/datasets/{raw['id']}/tomo/correction", json=body).json())
+    corrected = job["result"]
+    assert job["state"] == "done" and corrected["dtype"] == "float32"
+    assert corrected["options"]["tomo_correction"]["source"] == raw["id"]
+    stats = client.get(f"/api/datasets/{corrected['id']}/frames/0,1/stats").json()  # (120 - 10) / (110 - 10)
+    assert stats["min"] == pytest.approx(1.1)
+    job = client.post(f"/api/datasets/{raw['id']}/tomo/correction", json={**body, "output": "absorption"}).json()
+    absorption = wait_for_job(client, job)["result"]
+    stats = client.get(f"/api/datasets/{absorption['id']}/frames/0,0/stats").json()  # -ln(55 / 100)
+    assert stats["min"] == pytest.approx(-np.log(0.55), rel=1e-5)
+    with h5py.File(root / "small.h5", "w") as f:
+        f["scan/frames"] = np.zeros((2, 4, 4), np.uint16)
+    bad = {"flats": {"files": [str(root / "small.h5")], "dataset": "scan/frames"}}
+    failed = wait_for_job(client, client.post(f"/api/datasets/{raw['id']}/tomo/correction", json=bad).json())
+    assert failed["state"] == "failed" and "projections' size (2, 3)" in failed["error"]
+
+
+def test_tomography_sinograms(client: TestClient, root: Path) -> None:
+    for i in range(2):  # projection k of file i holds 10 i + k in row 0 and 100 + 10 i + k in row 1
+        data = np.arange(3, dtype=np.uint16)[:, None, None] + 10 * i + np.array([0, 100], np.uint16)[None, :, None]
+        with h5py.File(root / f"s_prj{i}.h5", "w") as f:
+            f["exchange/data"] = data + np.zeros((1, 2, 4), np.uint16)
+    with h5py.File(root / "flat.h5", "w") as f:
+        f["frames"] = np.full((2, 2, 4), 200, np.uint16)
+    files = [str(root / f"s_prj{i}.h5") for i in range(2)]
+    raw = client.post("/api/tomo", json={"files": files, "projections_per_tomogram": 4}).json()  # 1 tomogram
+    sino = client.post(f"/api/datasets/{raw['id']}/tomo/sinograms").json()
+    assert sino["axes"] == ["time", "row", "y", "x"] and sino["frame_shape"] == [1, 2]
+    assert (sino["height"], sino["width"], sino["dtype"]) == (4, 4, "uint16")  # image: 4 angles x 4 columns
+    assert sino["options"]["tomo_sinograms"]["source"] == raw["id"]
+    stats = client.get(f"/api/datasets/{sino['id']}/frames/0,1/stats").json()  # row 1: 100, 101, 102, 110
+    assert (stats["min"], stats["max"]) == (100, 110)
+    assert client.get(f"/api/datasets/{sino['id']}/frames/0,1/tiles/0/0_0.png").status_code == 200
+    body = {"flats": {"files": [str(root / "flat.h5")], "dataset": "frames"}}
+    corrected = wait_for_job(client, client.post(f"/api/datasets/{raw['id']}/tomo/correction", json=body).json())
+    sino_c = client.post(f"/api/datasets/{corrected['result']['id']}/tomo/sinograms").json()
+    assert sino_c["dtype"] == "float32"
+    stats = client.get(f"/api/datasets/{sino_c['id']}/frames/0,1/stats").json()
+    assert (stats["min"], stats["max"]) == (pytest.approx(0.5), pytest.approx(0.55))
+    assert client.post(f"/api/datasets/{sino['id']}/tomo/sinograms").status_code == 400  # not a tomography scan
+
+
+def test_volume_planes_and_cutaway(client: TestClient, root: Path) -> None:
+    """Two reconstructed stores open as one series; planes read stored levels; 3D view; closing frees the series."""
+    from pd_xray.io.omezarr import OmeZarrWriter
+
+    z, y, x = np.meshgrid(np.arange(40), np.arange(600), np.arange(520), indexing="ij")
+    ramp = (z * 1000 + y + x / 1000).astype(np.float32) / 100_000  # value tells the voxel: z, y, x
+    for name, tomograms in (("a.zarr", [0, 2]), ("b.zarr", [1])):
+        shape = (len(tomograms), *ramp.shape)
+        with OmeZarrWriter(root / name, shape, 1.1, (0.0, 0.5), levels=2, attributes={"tomograms": tomograms}) as w:
+            for t, number in enumerate(tomograms):
+                w.write(t, ramp + number * 0.01)
+                w.finish(t, {"centre_offset_px": 1.5})
+
+    info = client.post("/api/volumes", json={"paths": [str(root / "b.zarr"), str(root / "a.zarr")]}).json()
+    assert info["tomograms"] == [0, 1, 2] and info["shape"] == [3, 40, 600, 520] and info["levels"] == 3
+    assert info["steps"][1]["store"].endswith("b.zarr") and info["steps"][1]["centre_offset_px"] == 1.5
+    planes = info["planes"]
+    assert [planes[p]["frame_shape"] for p in ("xy", "xz", "yz")] == [[3, 40], [3, 600], [3, 520]]
+    assert [(planes[p]["height"], planes[p]["width"]) for p in ("xy", "xz", "yz")] == [
+        (600, 520),
+        (40, 520),
+        (40, 600),
+    ]
+    assert planes["xz"]["metadata"]["image_axes"] == ["z", "x"]
+
+    def tile(plane: str, frame: str, level: int, column: int, row: int) -> np.ndarray:
+        url = f"/api/datasets/{planes[plane]['id']}/frames/{frame}/tiles/{level}/{column}_{row}.png"
+        return np.asarray(Image.open(io.BytesIO(client.get(url, params={"vmin": 0, "vmax": 0.5}).content)))
+
+    step = 0.5 / 65535
+    expected = (ramp[:, 300, 256:512] + 0.02) / 0.5 * 255  # xz plane at y = 300 of tomogram 2, columns of tile 1
+    np.testing.assert_allclose(tile("xz", "2,300", 0, 1, 0), np.round(expected), atol=1)
+    xy = tile("xy", "1,10", 1, 0, 0)  # level 1: stored level, z 10 -> 5 (mean of z 10, 11)
+    assert xy.shape == (256, 256)
+    level1 = ramp[10:12, :512, :512].reshape(2, 256, 2, 256, 2).mean(axis=(0, 2, 4)) + 0.01
+    np.testing.assert_allclose(xy, np.round(level1 / 0.5 * 255), atol=1 + step)
+    stats = client.get(f"/api/datasets/{planes['yz']['id']}/frames/0,7/stats").json()
+    assert 0 < stats["min"] < stats["max"] < 0.5
+
+    cut = client.get(f"/api/volumes/{info['id']}/cutaway.png", params={"time": 2, "vmin": 0, "vmax": 0.5, "size": 200})
+    image = np.asarray(Image.open(io.BytesIO(cut.content)))
+    assert cut.status_code == 200 and image.shape == (200, 200, 3) and (image < 255).any() and (image == 255).any()
+    bad = client.get(f"/api/volumes/{info['id']}/cutaway.png", params={"time": 3, "vmin": 0, "vmax": 0.5})
+    assert bad.status_code == 400 and "out of range" in bad.json()["detail"]
+
+    assert client.delete(f"/api/volumes/{info['id']}").status_code == 204
+    assert client.get(f"/api/volumes/{info['id']}").status_code == 404
+    assert client.get(f"/api/datasets/{planes['xy']['id']}").status_code == 404
+    clash = client.post("/api/volumes", json={"paths": [str(root / "a.zarr"), str(root / "a.zarr")]})
+    assert clash.status_code == 400 and "Tomogram 0 is in" in clash.json()["detail"]
+
+
+def test_volume_labels(client: TestClient, root: Path) -> None:
+    """Classes and slice masks saved into the stores (gzip both ways), reopened; magic wand region."""
+    import gzip
+
+    from pd_xray.io.omezarr import OmeZarrWriter, open_labels
+
+    image = np.zeros((6, 30, 40), np.float32)
+    image[:, 5:15, 10:30] = 0.3  # a bright block in every slice
+    for name, tomograms in (("a.zarr", [0, 2]), ("b.zarr", [1])):
+        with OmeZarrWriter(root / name, (len(tomograms), *image.shape), 1.1, (0.0, 0.5), levels=1, chunk=16,
+                           attributes={"tomograms": tomograms}) as w:  # fmt: skip
+            for t in range(len(tomograms)):
+                w.write(t, image)
+                w.finish(t)
+    volume = client.post("/api/volumes", json={"paths": [str(root / "a.zarr"), str(root / "b.zarr")]}).json()
+    base = f"/api/volumes/{volume['id']}/labels/manual"
+    assert client.get(base).json() == {"name": "manual", "classes": [], "labelled": []}
+    assert client.get(f"{base}/1/2").status_code == 204
+    classes = [{"index": 1, "name": "Al", "colour": [0, 0, 255, 128], "locked": False},
+               {"index": 2, "name": "IMC", "colour": [255, 0, 0, 128], "locked": True}]  # fmt: skip
+    assert client.put(f"{base}/classes", json={"classes": classes}).json()["classes"] == classes
+
+    region = client.get(f"/api/volumes/{volume['id']}/region",
+                        params={"time": 1, "z": 2, "row": 8, "column": 12, "tolerance": 0.01})  # fmt: skip
+    mask = np.frombuffer(region.content, np.uint8).reshape(30, 40) * 2  # the block, as IMC
+    assert mask.sum() == 2 * 10 * 20 and mask[5:15, 10:30].all()
+
+    saved = client.put(
+        f"{base}/1/2", content=gzip.compress(mask.tobytes()), headers={"Content-Type": "application/gzip"}
+    )
+    assert saved.json()["labelled"] == [[1, 2]]
+    np.testing.assert_array_equal(open_labels(root / "b.zarr").read_slice(0, 2), mask)  # tomogram 1 is in b.zarr
+    back = client.get(f"{base}/1/2")
+    assert back.headers["content-encoding"] == "gzip"
+    np.testing.assert_array_equal(np.frombuffer(back.content, np.uint8).reshape(30, 40), mask)
+
+    wrong = client.put(f"{base}/1/3", content=gzip.compress(mask.tobytes()[:-1]))
+    assert wrong.status_code == 400 and "30 x 40" in wrong.json()["detail"]
+    assert client.put(f"{base}/1/3", content=b"not gzip").status_code == 400
+    unknown = client.put(f"{base}/1/3", content=gzip.compress((mask + 1).tobytes()))
+    assert unknown.status_code == 400 and "no class" in unknown.json()["detail"]
+    assert client.put(f"{base}/classes", json={"classes": classes[:1]}).status_code == 400  # IMC is in use
+    client.put(f"{base}/classes", json={"classes": [*classes, {"index": 3, "name": "x", "colour": [1, 2, 3, 255]}]})
+    removed = client.delete(f"{base}/classes/3").json()
+    assert removed["changed"] == 0 and [c["index"] for c in removed["classes"]] == [1, 2]
+    assert client.delete(f"{base}/classes/2", params={"replace_with": 9}).status_code == 400
+
+    vid = volume["id"]
+    thresholds = client.post(f"/api/volumes/{vid}/thresholds", json={"time": 1, "z": 2, "bands": 2}).json()[
+        "thresholds"
+    ]
+    assert len(thresholds) == 1 and 0 < thresholds[0] < 0.3
+    bands = client.post(f"/api/volumes/{vid}/bands", json={"time": 1, "z": 2, "thresholds": thresholds, "sigma": 1})
+    bands_array = np.frombuffer(bands.content, np.uint8).reshape(30, 40)
+    assert bands_array[10, 20] == 1 and bands_array[25, 5] == 0
+    speck = mask.copy()
+    speck[25, 35] = 1
+    cleaned = client.post(f"/api/volumes/{vid}/clean", params={"operation": "remove_small", "size": 4},
+                          content=gzip.compress(speck.tobytes()))  # fmt: skip
+    np.testing.assert_array_equal(np.frombuffer(cleaned.content, np.uint8).reshape(30, 40), mask)
+    bad = client.post(f"/api/volumes/{vid}/clean", params={"operation": "blur", "size": 4}, content=b"")
+    assert bad.status_code == 422
+
+    client.delete(f"/api/volumes/{volume['id']}")  # a new session sees what was saved
+    again = client.post("/api/volumes", json={"paths": [str(root / "a.zarr"), str(root / "b.zarr")]}).json()
+    base = f"/api/volumes/{again['id']}/labels/manual"
+    assert client.get(base).json()["labelled"] == [[1, 2]]
+    assert client.delete(f"{base}/1/2").json()["labelled"] == []
+    assert client.get(f"{base}/1/2").status_code == 204

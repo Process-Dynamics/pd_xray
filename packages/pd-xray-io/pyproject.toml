@@ -15,7 +15,8 @@ dependencies = ["pd-xray-core~=0.2.0"]
 hdf5 = ["h5py>=3.10,<4", "hdf5plugin>=4.4"]
 tiff = ["tifffile>=2024.9.20"]
 png = ["pillow>=10.1"]
-all = ["pd-xray-io[hdf5,tiff,png]"]
+zarr = ["numcodecs>=0.13.1,<0.17"]  # 0.13.1: last for Python 3.10
+all = ["pd-xray-io[hdf5,tiff,png,zarr]"]
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/pd_xray"]

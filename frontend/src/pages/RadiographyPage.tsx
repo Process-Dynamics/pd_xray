@@ -1,33 +1,22 @@
-// Layout and top-level state: file browser | viewer + frame slider | side panel, with the status bar below.
+// Radiography page: file browser | viewer + frame slider | side panel (display, processing, runs). The status bar is
+// the shell's.
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
-import {
-  api,
-  ApiError,
-  type DatasetInfo,
-  DEFAULT_TONE,
-  type Display,
-  type Job,
-  type Operation,
-  type Preview,
-  type ServerInfo,
-} from "./api";
-import { DisplayPanel } from "./DisplayPanel";
-import { connectJobEvents } from "./events";
-import { FileBrowser, type OpenRequest } from "./FileBrowser";
-import { FrameSlider } from "./FrameSlider";
-import { PipelineActions } from "./PipelineActions";
-import { type EditableStep, editableStep, newStep, ProcessingPanel } from "./ProcessingPanel";
-import { clampFrame } from "./scheduling";
-import { StatusBar } from "./StatusBar";
-import { type View, Viewer } from "./Viewer";
+import { api, ApiError, type DatasetInfo, DEFAULT_TONE, type Display, type Operation, type Preview } from "../api";
+import { DisplayPanel } from "../DisplayPanel";
+import { FileBrowser, type OpenRequest } from "../FileBrowser";
+import { FrameSlider } from "../FrameSlider";
+import { PipelineActions } from "../PipelineActions";
+import { type EditableStep, editableStep, newStep, ProcessingPanel } from "../ProcessingPanel";
+import { clampFrame } from "../scheduling";
+import { useShell } from "../Shell";
+import { type View, Viewer } from "../Viewer";
 
-const FINISHED_JOB_SHOWN_MS = 8000;
 const CLIENT_ID = crypto.randomUUID(); // this tab, so the server can cancel its outdated previews
 
-export function App() {
-  const [info, setInfo] = useState<ServerInfo | null>(null);
+export function RadiographyPage() {
+  const { info, connected, jobs, track, showError, clearError, addJob, setPageBusy } = useShell();
   const [dataset, setDataset] = useState<DatasetInfo | null>(null);
   const [frame, setFrame] = useState<number[]>([]);
   const [display, setDisplay] = useState<Display>({
@@ -38,61 +27,30 @@ export function App() {
     tone: DEFAULT_TONE,
   });
   const [shown, setShown] = useState<View | null>(null);
-  const [viewerLoading, setViewerLoading] = useState<string | null>(null);
   const [operations, setOperations] = useState<Operation[]>([]);
   const [steps, setSteps] = useState<EditableStep[]>([]);
   const [showProcessed, setShowProcessed] = useState(false);
   const [processedRange, setProcessedRange] = useState<{ vmin: number; vmax: number } | null>(null); // null: auto
   const [preview, setPreview] = useState<{ steps: string; result: Preview } | null>(null); // latest preview + its steps
-  const [tasks, setTasks] = useState<{ id: number; label: string }[]>([]);
-  const [error, setError] = useState<string | null>(null);
-  const [connected, setConnected] = useState(false);
-  const [jobs, setJobs] = useState<Record<string, Job>>({});
-  const [recentJobs, setRecentJobs] = useState<Set<string>>(new Set());
   const [rangeJob, setRangeJob] = useState<{ jobId: string; datasetId: string } | null>(null);
-  const nextTask = useRef(0);
-  const watchedJobs = useRef(new Set<string>()); // jobs this page saw queued or running
-  const viewerErrorShown = useRef(false); // the error on display came from the viewer: clear it once a view loads
-
-  /** Show `label` in the status bar while `work` runs; report failures there. Resolves to undefined on failure. */
-  const track = useCallback(async <T,>(label: string, work: Promise<T>): Promise<T | undefined> => {
-    const id = nextTask.current++;
-    setTasks((t) => [...t, { id, label }]);
-    try {
-      return await work;
-    } catch (e) {
-      viewerErrorShown.current = false;
-      setError(e instanceof ApiError ? e.message : `Unexpected error: ${String(e)}`);
-      console.error(e);
-      return undefined;
-    } finally {
-      setTasks((t) => t.filter((task) => task.id !== id));
-    }
-  }, []);
+  const viewerError = useRef<string | null>(null); // error shown by the viewer: cleared once a view loads
+  const openId = useRef<string | null>(null);
 
   useEffect(() => {
-    void track("Connecting", api.info()).then((result) => result && setInfo(result));
     void track("Loading operations", api.operations()).then((result) => result && setOperations(result));
-    return connectJobEvents((job) => {
-      setJobs((all) => ({ ...all, [job.id]: job }));
-      if (job.state === "queued" || job.state === "running") {
-        watchedJobs.current.add(job.id);
-      } else if (watchedJobs.current.delete(job.id)) {
-        // Finished while this page watched it. Jobs that finished earlier arrive on connect and stay hidden.
-        setRecentJobs((r) => new Set(r).add(job.id));
-        window.setTimeout(
-          () =>
-            setRecentJobs((r) => {
-              const next = new Set(r);
-              next.delete(job.id);
-              return next;
-            }),
-          FINISHED_JOB_SHOWN_MS,
-        );
-        if (job.state === "failed" && job.error) setError(`${job.title}: ${job.error}`);
-      }
-    }, setConnected);
   }, [track]);
+
+  // Leaving the page: close the dataset (frees the server's cache) and clear the viewer's loading label.
+  useEffect(() => {
+    openId.current = dataset?.id ?? null;
+  }, [dataset]);
+  useEffect(
+    () => () => {
+      if (openId.current) void api.close(openId.current).catch(() => undefined);
+      setPageBusy(null);
+    },
+    [setPageBusy],
+  );
 
   // Apply a finished "dataset range" job to the contrast, if it belongs to the dataset still open.
   useEffect(() => {
@@ -115,9 +73,9 @@ export function App() {
       setDataset(opened);
       setFrame(first);
       setDisplay((d) => ({ ...d, vmin: stats.low, vmax: stats.high }));
-      setError(null);
+      clearError();
     },
-    [dataset, track],
+    [dataset, track, clearError],
   );
 
   /**
@@ -126,20 +84,20 @@ export function App() {
    */
   const recover = useCallback(
     async (message?: string) => {
-      if (!dataset) return message && setError(message);
+      if (!dataset) return message && showError(message);
       const gone = await api.dataset(dataset.id).then(
         () => false,
         (e: unknown) => e instanceof ApiError && e.status === 404,
       );
-      if (!gone) return message && setError(message);
+      if (!gone) return message && showError(message);
       const label = `Reopening ${dataset.name} (the server had closed it)`;
       const reopened = await track(label, api.open(dataset.path, dataset.options));
       if (!reopened) return;
       setDataset(reopened);
       setFrame((f) => clampFrame(f, reopened.frame_shape));
-      setError(null);
+      clearError();
     },
-    [dataset, track],
+    [dataset, track, clearError],
   );
 
   useEffect(() => {
@@ -187,7 +145,7 @@ export function App() {
     if (!dataset) return;
     const job = await track("Starting job", api.valueRange(dataset.id));
     if (job) {
-      setJobs((all) => ({ ...all, [job.id]: job }));
+      addJob(job);
       setRangeJob({ jobId: job.id, datasetId: dataset.id });
     }
   };
@@ -252,13 +210,8 @@ export function App() {
           : { vmin: lastPreview.stats.low, vmax: lastPreview.stats.high }),
       }
     : null;
-  const busy = [...tasks.map((t) => t.label), ...(viewerLoading ? [viewerLoading] : [])];
-  const visibleJobs = Object.values(jobs).filter(
-    (j) => j.state === "queued" || j.state === "running" || recentJobs.has(j.id),
-  );
-
   return (
-    <div className="app">
+    <div className="page">
       <FileBrowser
         track={track}
         onOpen={(r) => void open(r)}
@@ -272,13 +225,13 @@ export function App() {
           view={view}
           onShown={(v) => {
             setShown(v);
-            if (viewerErrorShown.current) setError(null);
-            viewerErrorShown.current = false;
+            if (viewerError.current) clearError(viewerError.current);
+            viewerError.current = null;
           }}
-          onLoading={setViewerLoading}
+          onLoading={setPageBusy}
           onPreview={(v, result) => setPreview({ steps: JSON.stringify(v.processing?.steps), result })}
           onError={(m) => {
-            viewerErrorShown.current = true;
+            viewerError.current = m;
             void recover(m);
           }}
         />
@@ -331,7 +284,7 @@ export function App() {
                   setSteps(loaded.map(editableStep));
                   setShowProcessed(loaded.some((s) => s.enabled));
                 }}
-                onJob={(job) => setJobs((all) => ({ ...all, [job.id]: job }))}
+                onJob={addJob}
               />
             </DisplayPanel>
           </div>
@@ -339,14 +292,6 @@ export function App() {
           <div className="panel muted">No dataset open.</div>
         )}
       </aside>
-      <StatusBar
-        connected={connected}
-        busy={busy}
-        jobs={visibleJobs}
-        error={error}
-        onCancel={(job) => void track("Cancelling", api.cancelJob(job.id))}
-        onDismissError={() => setError(null)}
-      />
     </div>
   );
 }

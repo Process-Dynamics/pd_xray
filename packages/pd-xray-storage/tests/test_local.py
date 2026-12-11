@@ -32,3 +32,10 @@ def test_local_storage(tmp_path: Path) -> None:
     with pytest.raises(FileNotFoundError):
         storage.stat("nope")
     storage.check()
+
+
+def test_free_space(tmp_path: Path) -> None:
+    import shutil
+
+    free = LocalStorage(tmp_path).free_space("a/b")
+    assert free is not None and abs(free - shutil.disk_usage(tmp_path).free) < 1e9

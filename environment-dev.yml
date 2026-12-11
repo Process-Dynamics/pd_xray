@@ -1,18 +1,24 @@
 name: pd-xray-dev
 channels:
   - conda-forge
+  - ccpi                       # CIL only (not on PyPI); conda-forge stays first
   - nodefaults
 dependencies:
   - python=3.12
   - numpy=1.26.4
   - h5py=3.16.0
   - hdf5plugin=7.1.0
+  - numcodecs=0.16.6           # Zarr chunk codecs (pd_xray.io [zarr]); >=0.13.1 for Python 3.10
+  - zarr=3.1.5                 # tests only: checks that our Zarr v2 files open in zarr-python
   - tifffile=2025.5.10
   - imagecodecs=2026.8.16      # via tifffile; conda-forge build runs on NumPy 1.26 (pip check warns: upstream says >=2.1)
   - pillow=12.3.0
   - scipy=1.15.2
   - scikit-image=0.25.2
   - pyyaml=6.0.3
+  - ccpi::cil=26.0.0           # reconstruction in pd_xray.tomo (imported when used); x86 only for now (D13)
+  - astra-toolbox=2.5.0        # CIL's GPU backend (CUDA build)
+  - matplotlib-base=3.11.2     # imported by cil.processors; also for notebooks
   - fastapi-core=0.142.2
   - uvicorn=0.54.0
   - websockets=16.1.1
@@ -27,8 +33,10 @@ dependencies:
   - mypy=2.4.0
   - pytest=9.1.1
   - pip:
+      - algotom==1.7.0           # stripe/ring removal methods (Vo et al.), sweep notebook tests only
       - -e ./packages/pd-xray-core
       - -e ./packages/pd-xray-storage[all]
       - -e ./packages/pd-xray-io[all]
       - -e ./packages/pd-xray-processing
+      - -e ./packages/pd-xray-tomo
       - -e ./packages/pd-xray-server

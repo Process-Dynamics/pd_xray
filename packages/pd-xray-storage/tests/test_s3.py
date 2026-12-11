@@ -3,6 +3,7 @@
 import hashlib
 from collections.abc import Iterator
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -128,3 +129,89 @@ def test_upload_cancel_resume(bucket: None, tmp_path: Path, monkeypatch: pytest.
         assert copy(storage, "copied/scan", local, "back", verify=True).copied == 2
         assert (tmp_path / "back" / "a.bin").read_bytes() == data
         assert int((tmp_path / "back" / "a.bin").stat().st_mtime) == 1_700_000_000
+
+
+def test_tomogram_from_and_to_s3(bucket: None, tmp_path: Path, beamline_tomogram: Any) -> None:
+    """Read a beamline tomogram (virtual datasets) lazily from S3; write a result locally and copy it to S3."""
+    h5py = pytest.importorskip("h5py")
+    pytest.importorskip("pd_xray.tomo")
+    import numpy as np
+
+    from pd_xray.io import open_dataset
+    from pd_xray.storage import LocalStorage, copy
+    from pd_xray.tomo import open_tomo_scan
+
+    path = beamline_tomogram(tmp_path / "raw")
+    with h5py.File(tmp_path / "raw" / path, "r") as local:
+        data = local["exchange/data"][()]
+    with S3Storage("lab", **KEYS) as storage:
+        copy(LocalStorage(tmp_path / "raw"), "scan", storage, "raw/scan")
+        with open_tomo_scan(f"raw/{path}", storage=storage) as scan:
+            np.testing.assert_array_equal(scan.projections[:, 3], data[:, 3])
+            assert scan.angles is not None and len(scan.angles) == len(data)
+            result = scan.projections[:].astype(np.float32).mean(axis=0)
+        with h5py.File(tmp_path / "volume.h5", "w") as f:
+            f["volume"] = result[None]
+        copy(LocalStorage(tmp_path), "volume.h5", storage, "recon/volume.h5", verify=True)
+        with open_dataset("recon/volume.h5", storage=storage, dataset="volume") as volume:
+            np.testing.assert_array_equal(volume[0], result)
+
+
+def _read_in_child(storage: S3Storage, queue: Any) -> None:
+    queue.put((storage.read_range("scans/0042/a.bin", 1000, 4), id(storage._client)))
+
+
+@pytest.mark.filterwarnings("ignore:This process .* is multi-threaded:DeprecationWarning")
+def test_forked_child_uses_its_own_client(bucket: None) -> None:
+    """A forked child (e.g. a DataLoader worker) reads through a new client, not the parent's connections."""
+    import multiprocessing
+
+    with S3Storage("lab", **KEYS) as storage:
+        assert storage.read_range("scans/0042/a.bin", 0, 2) == bytes([0, 1])
+        context = multiprocessing.get_context("fork")
+        queue = context.Queue()
+        child = context.Process(target=_read_in_child, args=(storage, queue))
+        child.start()
+        child.join(30)
+        child.kill()
+        data, client = queue.get(timeout=5)
+        assert data == bytes([232, 233, 234, 235])
+        assert client != id(storage._client)
+
+
+def _reject_signatures(storage: S3Storage, times: int) -> list[int]:
+    """Make the next `times` put_object calls fail with SignatureDoesNotMatch, as a proxy-damaged request does."""
+    from botocore.awsrequest import AWSResponse
+
+    calls: list[int] = []
+
+    def reject(**kwargs: Any) -> Any:
+        calls.append(1)
+        if len(calls) > times:
+            return None  # sent as usual
+        error = {"Code": "SignatureDoesNotMatch", "Message": "The request signature we calculated does not match"}
+        return AWSResponse("https://s3", 403, {}, None), {"Error": error, "ResponseMetadata": {"HTTPStatusCode": 403}}
+
+    storage._client.meta.events.register("before-call.s3.PutObject", reject)
+    return calls
+
+
+def test_signature_mismatch_is_retried(bucket: None, monkeypatch: pytest.MonkeyPatch) -> None:
+    from pd_xray.storage import s3
+
+    def write_file(storage: S3Storage, path: str, data: bytes) -> None:
+        upload = storage.upload(path, len(data), 0.0)
+        upload.write(data)
+        upload.commit()
+
+    monkeypatch.setattr(s3.time, "sleep", lambda seconds: None)
+    with S3Storage("lab", prefix="out", **KEYS) as storage:
+        calls = _reject_signatures(storage, s3.SIGNATURE_RETRIES)  # rejected 3 times, then accepted
+        write_file(storage, "series.zarr/0/0/1/2/3", b"chunk")
+        assert len(calls) == s3.SIGNATURE_RETRIES + 1
+        assert storage.read_range("series.zarr/0/0/1/2/3", 0, 5) == b"chunk"
+
+        calls = _reject_signatures(storage, 99)  # always rejected: wrong keys
+        with pytest.raises(AuthenticationError, match=r"put_object of 'series.zarr/0/0/1/2/4' in s3://lab/out"):
+            write_file(storage, "series.zarr/0/0/1/2/4", b"chunk")
+        assert len(calls) == s3.SIGNATURE_RETRIES + 1

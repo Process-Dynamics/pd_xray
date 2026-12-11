@@ -148,6 +148,11 @@ class Storage(ABC):
         """MD5 hex digest of the file at `path` if the server already knows it (no reading), else None."""
         return None
 
+    def free_space(self, path: str = "") -> int | None:
+        """Bytes free for writing at the folder `path` (or its nearest existing parent), or None if unknown (S3, or a
+        server that doesn't report it)."""
+        return None
+
     def exists(self, path: str) -> bool:
         """Whether a file or folder exists at `path`."""
         try:

@@ -7,6 +7,7 @@ dependencies:
   - numpy=1.26.4
   - h5py=3.16.0
   - hdf5plugin=7.1.0
+  - numcodecs=0.16.6           # Zarr chunk codecs (pd_xray.io [zarr]); >=0.13.1 for Python 3.10
   - tifffile=2025.5.10
   - imagecodecs=2026.8.16      # via tifffile; conda-forge build runs on NumPy 1.26 (pip check warns: upstream says >=2.1)
   - pillow=12.3.0
@@ -24,4 +25,5 @@ dependencies:
       - ./packages/pd-xray-storage[all]
       - ./packages/pd-xray-io[all]
       - ./packages/pd-xray-processing
+      - ./packages/pd-xray-tomo
       - ./packages/pd-xray-server

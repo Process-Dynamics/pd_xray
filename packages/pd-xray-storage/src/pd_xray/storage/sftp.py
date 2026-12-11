@@ -1,12 +1,14 @@
 """SFTP servers, e.g. a Synology NAS (enable SFTP under Control Panel > File Services). Needs the `[sftp]` extra.
 
 asyncssh does the work (it keeps many requests in flight, so it is faster than paramiko). It runs on a private event
-loop in a background thread, so the methods here are ordinary blocking, thread-safe calls.
+loop in a background thread, so the methods here are ordinary blocking, thread-safe calls. A forked child process
+(e.g. a PyTorch DataLoader worker) starts its own loop and connection on first use.
 """
 
 import asyncio
 import contextlib
 import logging
+import os
 import posixpath
 import threading
 from collections.abc import Awaitable, Callable, Coroutine
@@ -71,13 +73,18 @@ class SFTPStorage(Storage):
         self.host, self.username, self.port, self.root, self.host_key = host, username, port, root, host_key
         self._timeout = timeout
         self._auth = self._auth_options(password, key_file, key_data, passphrase)
+        self._closed = False
+        self._start()
+
+    def _start(self) -> None:
+        """A new event loop thread for this process, not yet connected."""
+        self._pid = os.getpid()
         self._conn: asyncssh.SSHClientConnection | None = None
         self._sftp: asyncssh.SFTPClient | None = None
         self._connect_lock = asyncio.Lock()
         self._loop = asyncio.new_event_loop()
-        self._thread = threading.Thread(target=self._loop.run_forever, name=f"sftp-{host}", daemon=True)
+        self._thread = threading.Thread(target=self._loop.run_forever, name=f"sftp-{self.host}", daemon=True)
         self._thread.start()
-        self._closed = False
 
     def _auth_options(
         self, password: str | None, key_file: str | Path | None, key_data: str | None, passphrase: str | None
@@ -104,6 +111,10 @@ class SFTPStorage(Storage):
         if self._closed:
             coroutine.close()
             raise StorageError(f"{self.url} is closed.")
+        if self._pid != os.getpid():
+            # Forked: the loop thread doesn't exist here, and the connection belongs to the parent (closing or using it
+            # would break the parent's session). Drop both without touching them.
+            self._start()
         return asyncio.run_coroutine_threadsafe(coroutine, self._loop).result()
 
     async def _client(self) -> "asyncssh.SFTPClient":
@@ -193,6 +204,19 @@ class SFTPStorage(Storage):
         path = normalise_path(path)
         return self._entry(path, self._run(self._call(lambda sftp: sftp.stat(self._full(path)), path)))
 
+    def check(self) -> None:
+        try:
+            super().check()
+        except FileNotFoundError:
+            if not self.root:
+                raise
+            names = self._run(self._call(lambda sftp: sftp.listdir("/"), ""))
+            shown = ", ".join(sorted(n for n in names if n not in (".", ".."))[:20]) or "(none)"
+            raise FileNotFoundError(
+                f"The root folder {self.root!r} doesn't exist on {self.host}. Folders at '/': {shown}. "
+                "Synology shows its shared folders at '/' over SFTP: use root='/<share>', not '/volume1/<share>'."
+            ) from None
+
     def list(self, path: str = "") -> list[Entry]:
         path = normalise_path(path)
         full = self._full(path)
@@ -221,6 +245,22 @@ class SFTPStorage(Storage):
         async def operation(sftp: "asyncssh.SFTPClient") -> bytes:
             async with sftp.open(self._full(path), "rb", max_requests=_MAX_REQUESTS) as file:  # reads run in parallel
                 return cast(bytes, await file.read(size, offset))
+
+        return self._run(self._call(operation, path))
+
+    def free_space(self, path: str = "") -> int | None:
+        async def operation(sftp: "asyncssh.SFTPClient") -> int | None:
+            target = self._full(path)
+            while True:
+                try:
+                    attrs = await sftp.statvfs(target)
+                    return int(attrs.bavail * (attrs.frsize or attrs.bsize))
+                except self._asyncssh.SFTPNoSuchFile:
+                    if target in ("/", ""):
+                        return None
+                    target = posixpath.dirname(target.rstrip("/")) or "/"
+                except (self._asyncssh.SFTPOpUnsupported, self._asyncssh.SFTPError):
+                    return None  # the server has no statvfs extension
 
         return self._run(self._call(operation, path))
 

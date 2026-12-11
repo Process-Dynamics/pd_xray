@@ -12,7 +12,7 @@ Formats: HDF5 (`.h5 .hdf5 .hdf .nxs`), TIFF (single and multi-page, BigTIFF), PN
 Every reader returns a `Dataset`: a lazy array. Nothing is read until you index it, and then only that region.
 
 ```python
-ds = open_dataset("data/pr_110_proj_0040.h5", dataset="projections")
+ds = open_dataset("data/scan.h5", dataset="projections")
 ds.shape, ds.dtype, ds.axes        # (500, 512, 512), float32, ('frame', 'y', 'x')
 ds.nbytes                          # uncompressed size in bytes
 ds.metadata                        # file and dataset attributes as plain Python values
@@ -46,7 +46,19 @@ for info in inspect_hdf5("scan.h5"):          # lists datasets without reading p
     print(info.name, info.shape, info.dtype, info.chunks, info.compression, info.is_image, info.warnings)
 
 ds = open_dataset("scan.h5", dataset="entry/data/data")
+
+from pd_xray.io.hdf5 import hdf5_tree
+
+for node in hdf5_tree("scan.h5"):             # everything: groups, datasets, links, attributes
+    print(node.name, node.kind, node.shape, node.dtype, node.attrs, node.value, node.warnings)
 ```
+
+- `hdf5_tree` reads the values of small datasets (≤ 1000 elements; `node.value`) and the first 20 values of longer 1D
+  ones (`node.preview`). Large datasets are only described. Links are listed, not followed. Unreadable entries get
+  kind `"error"` instead of failing.
+- Virtual datasets (data in other files) show `stored_bytes=0`. HDF5 reads missing source files as the fill value
+  without an error: check with `missing_virtual_sources(h5_dataset, file_path)` (source names, resolved next to the
+  file; `pd_xray.tomo` does this for scans).
 
 - `dataset=` can be left out when the file has exactly one image dataset; otherwise `DatasetSelectionError` lists
   the candidates.
@@ -68,14 +80,52 @@ img.metadata.get("tiff_orientation")               # TIFF orientation tag, recor
 ## Folders of single images (sequences)
 
 ```python
-images = open_sequence("data/24_I20231030_1/0042", "*_img.tif")   # natural order: 2, 10, 100
-darks = open_sequence("data/24_I20231030_1/0042/dar")             # every image file in the folder
+images = open_sequence("data/scan", "*_img.tif")                  # natural order: 2, 10, 100
+darks = open_sequence("data/scan/dar")                            # every image file in the folder
 files = open_sequence(["a.tif", "c.tif", "b.tif"])                # explicit list, kept in this order
 images.files[0], images[0].shape
 ```
 
 Each frame is read from its own file on demand. All files must have the same shape and dtype (a mismatch raises
 when that frame is read).
+
+## Volumes as OME-Zarr (extra `[zarr]`)
+
+Reconstructed volumes over time, for lazy viewing from a NAS or S3: (t, z, y, x) uint16 with a fixed
+`scale_factor`/`add_offset`, 128³ chunks (Blosc zstd), levels ½, ¼, ⅛ (OME-Zarr 0.4, Zarr v2: napari, neuroglancer,
+zarr-python open it). Written directly with numcodecs, so it runs on Python 3.10–3.12.
+
+```python
+from pd_xray.io.omezarr import OmeZarrWriter, open_omezarr
+
+with OmeZarrWriter("recon/volume.zarr", (n_steps, nz, ny, nx), voxel_um, (low, high), storage=nas) as writer:
+    for t in range(n_steps):
+        for z0 in range(0, nz, 128):
+            writer.write(t, slab)          # (rows, y, x) float, top to bottom
+        writer.finish(t)                   # recorded in "time_steps_done"
+with open_omezarr("recon/volume.zarr", level=0, storage=nas) as volume:
+    xz = volume.values(volume[0, :, 1008])  # reads only the chunks needed, in parallel
+```
+
+Keep `(low, high)` the same for a series; values outside are clipped (`writer.clipped`). uint16 with scale/offset is
+roughly a third the size of float32 and accurate to about half a quantisation step, well below the noise.
+
+Labels (from the Labelling page) are in the same store, `labels/<name>/0`: (t, z, y, x) uint8, one chunk per xy
+slice, 0 = not labelled (OME-Zarr "image-label": colours and class names; napari shows them).
+
+```python
+from pd_xray.io.omezarr import LabelClass, open_labels
+
+labels = open_labels("recon/volume.zarr", "manual", storage=nas)    # create=True makes a new set
+labels.classes                                                    # [LabelClass(1, "Al", (r, g, b, a), locked), ...]
+for t, z in labels.labelled:                                      # saved slices
+    image, mask = volume.values(volume[t, z]), labels.read_slice(t, z)
+labels.write_slice(t, z, mask)                                    # (y, x) uint8; set_classes first
+```
+
+ML training: open the volume (and its storage: local, SFTP or S3) once in the main process; PyTorch DataLoader workers
+(forked) read from it directly, each starting its own reading threads and connection. 128³ patches read in a few ms;
+a whole full-resolution slice needs 256 chunks (~790 MB from the NAS), so prefer 3D patches or 2D crops.
 
 ## VTK volumes → HDF5
 
@@ -99,6 +149,11 @@ with open_vtk_series("VTKS_EQX_FRAC1") as series:           # *.vtk in natural o
 - A series needs every file on the same grid. Without times in all titles the first axis is `frame`.
 - ASCII files, other dataset types, several fields and truncated files are refused with a clear error.
 - ~1 GB/s to uncompressed HDF5 (700³ float32 in 1.1 s; 7 × 700³ in 10 s).
+
+## Tomography scans
+
+Raw tomography scans in HDF5 (layouts, tomograms across files, angles) are in `pd_xray.tomo`: see
+[tomo.md](tomo.md).
 
 ## Iterating frame by frame
 

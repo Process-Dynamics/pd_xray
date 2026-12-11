@@ -1,5 +1,7 @@
 // Typed access to the pd-xray server API (see /docs on the server). Errors carry the server's message.
 
+import { gzip, type LabelClass, type LabelsInfo } from "./labels";
+
 export interface ServerInfo {
   roots: string[];
   tile_size: number;
@@ -55,6 +57,7 @@ export interface Hdf5Dataset {
   shape: number[];
   dtype: string;
   is_image: boolean;
+  attrs: Record<string, unknown>;
   warnings: string[];
 }
 
@@ -64,11 +67,98 @@ export interface Inspection {
   datasets: Hdf5Dataset[];
 }
 
-/** How a dataset is opened: HDF5 `dataset`, sequence `pattern`, and `connection` for a file on a NAS/S3. */
+/** How a dataset is opened: HDF5 `dataset`, sequence `pattern`, and `connection` for a file on a NAS/S3. `tomo`:
+ * tomograms from the projection sequence of several HDF5 files (POST /api/tomo). */
 export interface OpenOptions {
   dataset?: string;
   pattern?: string;
   connection?: string;
+  tomo?: { files: string[]; layout: TomoLayout } & TomoStructure;
+  /** A flat/dark-corrected view of the tomography dataset `source`. */
+  tomo_correction?: TomoCorrection & { source: string };
+  /** The sinograms of the tomography dataset `source` (frame axes time, row; image angle × x). */
+  tomo_sinograms?: { source: string };
+  /** One plane of the reconstructed volume `id` (POST /api/volumes). */
+  volume?: { paths: string[]; plane: Plane; id: string };
+}
+
+/** Plane of a reconstructed volume: xy (across z), xz (across y), yz (across x). */
+export type Plane = "xy" | "xz" | "yz";
+export const PLANES: Plane[] = ["xy", "xz", "yz"];
+
+/** A reconstructed series (POST /api/volumes): finished tomograms of one or more stores, by tomogram number. Each
+ * plane is a dataset with frame axes (time, slice); its metadata names the image axes (e.g. xz: z rows, x columns). */
+export interface VolumeInfo {
+  id: string;
+  paths: string[];
+  shape: number[]; // time, z, y, x
+  tomograms: number[];
+  levels: number;
+  voxel_size_um: number;
+  /** Per time step: what the reconstruction recorded (centre_offset_px, clipped_voxels, seconds, …), store,
+   * value_range. */
+  steps: ({ tomogram: number; store: string; value_range: [number, number] } & Record<string, unknown>)[];
+  planes: Record<Plane, DatasetInfo>;
+}
+
+/** Dark or flat frames for tomography: every frame of the 3D `dataset` in each file (on the scans' connection). */
+export interface TomoReference {
+  files: string[];
+  dataset: string;
+}
+
+/** Tomography flat/dark correction: T = (P - D) / (F - D), or -ln T ("absorption"). */
+export interface TomoCorrection {
+  darks: TomoReference | null;
+  flats: TomoReference;
+  output: "transmission" | "absorption";
+}
+
+/** How the files' projection sequence (in file order) is cut into tomograms, and which are opened. */
+export interface TomoStructure {
+  projections_per_tomogram: number;
+  n_tomograms: number;
+  tomograms: number[];
+  counts: number[]; // projections in each file
+}
+
+/** POST /api/tomo/count: the layout used, projections per file, projection frame shape and dtype. */
+export interface TomoCount {
+  layout: TomoLayout;
+  counts: number[];
+  frame_shape: number[];
+  dtype: string;
+}
+
+/** Where a tomography scan's parts are inside its HDF5 files (dataset paths). `kind`: "nxtomo", "data_exchange" or
+ * "custom". */
+export interface TomoLayout {
+  data: string;
+  image_key?: string | null;
+  darks?: string | null;
+  flats?: string | null;
+  angles?: string | null;
+  kind?: string;
+  /** Angles read from this HDF5 file instead (same place as the scans), e.g. one for all time steps. */
+  angles_file?: string | null;
+}
+
+/** One time step: its tomogram, the files it is read from (`parts`: projections start…stop-1 of each), angles (one
+ * per projection, or null), and the darks/flats and single values of its first file. */
+export interface TomoScan {
+  tomogram: number;
+  n_tomograms: number;
+  parts: { file: string; start: number; stop: number; count: number }[];
+  file: string;
+  name: string;
+  layout: TomoLayout;
+  projections: number;
+  darks: number;
+  flats: number;
+  angles: number[] | null;
+  angles_unit: string | null;
+  scalars: Record<string, { value: unknown; unit: string | null }>;
+  warnings: string[];
 }
 
 export interface DatasetInfo {
@@ -243,6 +333,35 @@ async function request<T>(method: string, url: string, body?: unknown, signal?: 
   return response.status === 204 ? (undefined as T) : ((await response.json()) as T);
 }
 
+/** One entry of an HDF5 file (see `pd_xray.io.hdf5.HDF5Node`). Paths start with "/". */
+export interface Hdf5Node {
+  name: string;
+  kind: "group" | "dataset" | "soft_link" | "external_link" | "datatype" | "error";
+  attrs: Record<string, unknown>;
+  shape: number[] | null;
+  dtype: string | null;
+  chunks: number[] | null;
+  compression: string | null;
+  stored_bytes: number | null;
+  value: unknown; // whole value of a small dataset, else null
+  preview: unknown[] | null; // first values of a larger 1D dataset
+  target: string | null; // link target, or the first path of an object listed before
+  warnings: string[];
+}
+
+/** A text file for the File contents page: at most `limit` bytes of it (`truncated` if it is larger). */
+export interface TextFile {
+  path: string;
+  text: string;
+  truncated: boolean;
+  limit: number;
+}
+
+export interface Hdf5Tree {
+  path: string;
+  nodes: Hdf5Node[];
+}
+
 const query = (params: Record<string, string | number>) =>
   new URLSearchParams(Object.entries(params).map(([k, v]) => [k, String(v)]));
 
@@ -259,6 +378,30 @@ export const api = {
     request<Inspection>("GET", `/api/inspect?${query({ path, ...(connection ? { connection } : {}) })}`),
   open: (path: string, options: OpenOptions = {}) =>
     request<DatasetInfo>("POST", "/api/datasets", { path, ...options }),
+  /** Everything in an HDF5 file: groups, datasets, links, attributes and the values of small datasets. */
+  hdf5Tree: (path: string, connection?: string) =>
+    request<Hdf5Tree>("GET", `/api/hdf5/tree?${query({ path, ...(connection ? { connection } : {}) })}`),
+  /** A text file (txt, log, CSV, JSON, Markdown) as text, up to the server's size limit. */
+  text: (path: string, connection?: string) =>
+    request<TextFile>("GET", `/api/text?${query({ path, ...(connection ? { connection } : {}) })}`),
+  /** The tomography layout detected in an HDF5 file, or null (then the user picks the datasets). */
+  tomoLayout: (path: string, connection?: string) =>
+    request<{ layout: TomoLayout | null }>(
+      "GET",
+      `/api/tomo/layout?${query({ path, ...(connection ? { connection } : {}) })}`,
+    ),
+  /** Tomograms from the files' projection sequence as one (time, angle, y, x) dataset; layout null: detected. */
+  openTomo: (files: string[], connection?: string, layout?: TomoLayout | null, structure?: Partial<TomoStructure>) =>
+    request<DatasetInfo>("POST", "/api/tomo", { files, connection, layout, ...structure }),
+  /** Projections in each file (structure only), the layout used and the frame shape. */
+  tomoCount: (files: string[], connection?: string, layout?: TomoLayout | null) =>
+    request<TomoCount>("POST", "/api/tomo/count", { files, connection, layout }),
+  /** Job: average the darks and flats, then open a corrected view; the job's result is that dataset. */
+  tomoCorrection: (id: string, correction: TomoCorrection) =>
+    request<Job>("POST", `/api/datasets/${id}/tomo/correction`, correction),
+  /** Open the sinograms of a tomography dataset (raw or corrected) as a new dataset: frame (time, row). */
+  tomoSinograms: (id: string) => request<DatasetInfo>("POST", `/api/datasets/${id}/tomo/sinograms`),
+  tomoScan: (id: string, timeStep: number) => request<TomoScan>("GET", `/api/datasets/${id}/tomo/${timeStep}`),
   dataset: (id: string) => request<DatasetInfo>("GET", `/api/datasets/${id}`),
   close: (id: string) => request<void>("DELETE", `/api/datasets/${id}`),
   stats: (id: string, frame: number[], pipeline?: string) =>
@@ -301,7 +444,99 @@ export const api = {
     request<{ path: string }>("POST", "/api/pipelines", { path, steps, dataset_id: datasetId, overwrite }),
   run: (body: RunRequest) => request<Job>("POST", "/api/jobs/run", body),
   cancelJob: (id: string) => request<Job>("POST", `/api/jobs/${id}/cancel`),
+  /** Reconstructed stores (.zarr folders) as one time series, with its three planes as datasets. */
+  openVolume: (paths: string[], connection?: string) =>
+    request<VolumeInfo>("POST", "/api/volumes", { paths, connection }),
+  volume: (id: string) => request<VolumeInfo>("GET", `/api/volumes/${id}`),
+  closeVolume: (id: string) => request<void>("DELETE", `/api/volumes/${id}`),
+  /** Label set `name` of an open volume (empty if never saved). */
+  labels: (volumeId: string, name: string) =>
+    request<LabelsInfo>("GET", `/api/volumes/${volumeId}/labels/${encodeURIComponent(name)}`),
+  setLabelClasses: (volumeId: string, name: string, classes: LabelClass[]) =>
+    request<LabelsInfo>("PUT", `/api/volumes/${volumeId}/labels/${encodeURIComponent(name)}/classes`, { classes }),
+  /** Remove a class in every store; its saved pixels become `replaceWith` (0: not labelled, or another class). */
+  removeLabelClass: (volumeId: string, name: string, index: number, replaceWith: number) =>
+    request<LabelsInfo & { changed: number }>(
+      "DELETE",
+      `/api/volumes/${volumeId}/labels/${encodeURIComponent(name)}/classes/${index}?${query({ replace_with: replaceWith })}`,
+    ),
+  clearLabelSlice: (volumeId: string, name: string, time: number, z: number) =>
+    request<LabelsInfo>("DELETE", `/api/volumes/${volumeId}/labels/${encodeURIComponent(name)}/${time}/${z}`),
 };
+
+/** Bytes from the server (gzip is undone by the browser), or null for 204 (nothing there). */
+async function bytes(url: string, init?: RequestInit): Promise<Uint8Array | null> {
+  let response: Response;
+  try {
+    response = await fetch(url, init);
+  } catch (error) {
+    if (init?.signal?.aborted) throw error;
+    throw new ApiError("Can't reach the server. Is `pd-xray serve` running?");
+  }
+  if (!response.ok) {
+    const body = (await response.json().catch(() => ({}))) as { detail?: unknown };
+    const detail = typeof body.detail === "string" ? body.detail : `${response.status} ${response.statusText}`;
+    throw new ApiError(detail, response.status);
+  }
+  return response.status === 204 ? null : new Uint8Array(await response.arrayBuffer());
+}
+
+/** The saved mask of xy slice `z` of time step `time` ((y, x) row by row), or null if not labelled. */
+export const readLabelSlice = (volumeId: string, name: string, time: number, z: number, signal?: AbortSignal) =>
+  bytes(`/api/volumes/${volumeId}/labels/${encodeURIComponent(name)}/${time}/${z}`, { signal });
+
+/** Save a slice's mask; returns the label set's new state. */
+export async function writeLabelSlice(
+  volumeId: string,
+  name: string,
+  time: number,
+  z: number,
+  mask: Uint8Array,
+): Promise<LabelsInfo> {
+  const body = await gzip(mask);
+  const answer = await bytes(`/api/volumes/${volumeId}/labels/${encodeURIComponent(name)}/${time}/${z}`, {
+    method: "PUT",
+    body,
+    headers: { "Content-Type": "application/gzip" },
+  });
+  return JSON.parse(new TextDecoder().decode(answer!)) as LabelsInfo;
+}
+
+/** Connected pixels of an xy slice within `tolerance` (1/pixel) of pixel (row, column): 0/1 per pixel. */
+export const volumeRegion = (
+  volumeId: string,
+  where: { time: number; z: number; row: number; column: number; tolerance: number },
+) => bytes(`/api/volumes/${volumeId}/region?${query({ ...where })}`) as Promise<Uint8Array>;
+
+/** 3D cut-away view of one time step (rendered by the server, seconds the first time). */
+export interface CutawayView {
+  time: number;
+  vmin: number;
+  vmax: number;
+  elevation: number;
+  azimuth: number;
+  size: number;
+}
+
+export function cutawayUrl(volumeId: string, view: CutawayView): string {
+  return `/api/volumes/${volumeId}/cutaway.png?${query({ ...view })}`;
+}
+
+/** The 3D cut-away image; errors carry the server's message. */
+export async function fetchCutaway(volumeId: string, view: CutawayView): Promise<Blob> {
+  let response: Response;
+  try {
+    response = await fetch(cutawayUrl(volumeId, view));
+  } catch {
+    throw new ApiError("Can't reach the server. Is `pd-xray serve` running?");
+  }
+  if (!response.ok) {
+    const body = (await response.json().catch(() => ({}))) as { detail?: unknown };
+    const detail = typeof body.detail === "string" ? body.detail : `${response.status} ${response.statusText}`;
+    throw new ApiError(detail, response.status);
+  }
+  return response.blob();
+}
 
 /** Frame index in URL form: "12", "3,40", or "-" for a single-frame dataset. */
 export function frameKey(frame: number[]): string {
@@ -347,4 +582,40 @@ export const DEFAULT_TONE: Tone = {
 export function isDefaultTone(tone: Tone): boolean {
   const { curve, ...sliders } = tone;
   return Object.values(sliders).every((v) => v === 0) && JSON.stringify(curve) === JSON.stringify(DEFAULT_TONE.curve);
+}
+
+/** Otsu thresholds (1/pixel) splitting an xy slice, blurred by `sigma` pixels, into `bands` intensity bands. */
+export const volumeThresholds = (volumeId: string, body: { time: number; z: number; bands: number; sigma: number }) =>
+  request<{ thresholds: number[] }>("POST", `/api/volumes/${volumeId}/thresholds`, body);
+
+/** Each pixel's intensity band for these thresholds (0 lowest; 255: no value). */
+export const volumeBands = (
+  volumeId: string,
+  body: { time: number; z: number; thresholds: number[]; sigma: number },
+  signal?: AbortSignal,
+) =>
+  bytes(`/api/volumes/${volumeId}/bands`, {
+    method: "POST",
+    body: JSON.stringify(body),
+    headers: { "Content-Type": "application/json" },
+    signal,
+  }) as Promise<Uint8Array>;
+
+export type CleanOperation = "remove_small" | "fill_holes" | "erode" | "dilate" | "open" | "close" | "split";
+
+/** A slice mask tidied on the server (see `pd_xray.processing.clean_labels`); `value` null: every class. */
+export async function cleanMask(
+  volumeId: string,
+  mask: Uint8Array,
+  operation: CleanOperation,
+  size: number,
+  value: number | null,
+): Promise<Uint8Array> {
+  const params = query({ operation, size, ...(value === null ? {} : { value }) });
+  const body = await gzip(mask);
+  return (await bytes(`/api/volumes/${volumeId}/clean?${params}`, {
+    method: "POST",
+    body,
+    headers: { "Content-Type": "application/gzip" },
+  }))!;
 }

@@ -41,7 +41,8 @@ packages/
   pd-xray-core/        pd_xray.core: types, errors, progress/cancel protocol
   pd-xray-storage/     pd_xray.storage: local/NFS, SFTP, S3, transfers, CLI
   pd-xray-io/          pd_xray.io: HDF5, TIFF, PNG, JPG, EDF, VTI readers/writers, lazy datasets
-  pd-xray-processing/  pd_xray.processing: operations, pipelines, optional GPU
+  pd-xray-processing/  pd_xray.processing: operations, pipelines, optional GPU (radiography)
+  pd-xray-tomo/        pd_xray.tomo: tomography scans, tomograms over files, darks/flats, correction, (later) reconstruction
   pd-xray-server/      pd_xray.server: FastAPI, jobs, tiles, `pd-xray serve`
 frontend/              TypeScript UI, built assets bundled into pd-xray-server
 docker/
@@ -49,7 +50,8 @@ environment.yml, environment-dev.yml
 ```
 
 - PEP 420 namespace: no `src/pd_xray/__init__.py` in any package. Don't install the legacy root package alongside.
-- Dependency direction: core ← storage, io, processing ← server. `processing` works on arrays only. Libraries never
+- Dependency direction: core ← storage, io, processing ← tomo (core, io) ← server. Tomography-specific code goes in
+  `tomo`, file reading/writing in `io`, storage in `storage`; the server only holds the web layer. `processing` works on arrays only. Libraries never
   import `server`.
 - `core` depends only on NumPy and the standard library.
 - Backend-specific dependencies are optional extras (`[sftp]` paramiko, `[s3]` boto3, `[gpu]` CuPy). Import them
