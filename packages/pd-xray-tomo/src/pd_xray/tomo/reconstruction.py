@@ -1,7 +1,8 @@
 """Parallel-beam reconstruction with CIL (Core Imaging Library) and its ASTRA GPU backend: centre of rotation, one
 slice, and a whole tomogram written slab by slab.
 
-CIL and ASTRA are not on PyPI. They are imported only when used; install them with conda:
+CIL and ASTRA are not on PyPI. They are imported only when used; `python3 install.py` in the repository sets them
+up (aarch64: CIL built from source, FBP filtering in SciPy). On x86 by hand:
 `conda install -c conda-forge -c ccpi cil=26.0.0 astra-toolbox=2.5.0 matplotlib-base` (CIL's processors need
 matplotlib).
 
@@ -269,10 +270,68 @@ def remove_rings(sinograms: NDArray[Any], decNum: int = 4, wname: str = "db10", 
     return np.asarray(result.as_array(), np.float32).reshape(values.shape)
 
 
+def _filter_rows(fbp: Any, acquisition_data: Any) -> None:
+    """SciPy version of CIL's IPP-only FBP filtering (`filter_projections_*` in CIL 26 `FBP_filtering.cpp`).
+
+    In place, per detector row: multiply by the weights, zero-pad to 2^fft_order centred, multiply the FFT by the
+    filter, take the real inverse FFT and crop back. The preset filters are real and symmetric, so rfft/irfft give the
+    same result as the C code's complex FFT.
+    """
+    geometry = acquisition_data.geometry
+    if fbp._weights is None or fbp._weights.shape[0] != geometry.pixel_num_v:
+        fbp._calculate_weights(geometry)
+    weights = fbp._weights  # (vertical, horizontal)
+    by_layout = {
+        ("angle", "vertical", "horizontal"): weights,
+        ("vertical", "angle", "horizontal"): weights[:, None, :],
+        ("angle", "horizontal"): weights[0],
+        ("vertical", "horizontal"): weights,
+    }
+    labels = tuple(geometry.dimension_labels)
+    if labels not in by_layout:
+        raise PdXrayError(f"FBP filtering: unsupported data layout {labels}.")
+    from scipy import fft as scipy_fft
+
+    array = acquisition_data.array  # float32, filtered in place
+    width, columns = 2**fbp.fft_order, array.shape[-1]
+    offset = (width - columns) // 2
+    response = np.asarray(fbp.get_filter_array(), np.float32)[: width // 2 + 1]
+    weighted = np.broadcast_to(by_layout[labels], array.shape)
+    padded = np.zeros((*array.shape[1:-1], width), np.float32)
+    for i in range(array.shape[0]):  # one angle (or row) at a time: bounded memory
+        padded[..., offset : offset + columns] = array[i] * weighted[i]
+        spectrum = scipy_fft.rfft(padded, axis=-1, workers=-1) * response
+        array[i] = scipy_fft.irfft(spectrum, n=width, axis=-1, workers=-1)[..., offset : offset + columns]
+
+
+def _cil_fbp(data: Any) -> Any:
+    """CIL's FBP reconstructor (ASTRA backend); filtering with SciPy where CIL was built without Intel IPP (x86 only).
+
+    Without IPP, `cil.recon.FBP` refuses to start, although only its filtering needs IPP: the subclass skips that
+    check and replaces the filtering. Matches CIL 26 (`FBP.__init__`, `GenericFilteredBackProjection.__init__`).
+    """
+    recon = cil_module("cil.recon")
+    if cil_module("cil.recon.FBP").has_ipp:
+        return recon.FBP(data, backend="astra")
+
+    class ScipyFBP(recon.FBP):  # type: ignore[misc,name-defined]
+        def __init__(self, data: Any) -> None:
+            recon.Reconstructor.__init__(self, data, None, "astra")
+            self._fft_order = self._default_fft_order()
+            self.set_filter("ram-lak")
+            self.set_filter_inplace(False)
+            self._weights = None
+            self.set_split_processing(False)
+
+        def _pre_filtering(self, acquisition_data: Any) -> None:
+            _filter_rows(self, acquisition_data)
+
+    return ScipyFBP(data)
+
+
 def _fbp(data: Any, width: int, pad: int, filter: str, cutoff: float) -> NDArray[np.float32]:
     """FBP of CIL acquisition data (padded by `pad` columns), cropped back to width x width slices."""
-    recon = cil_module("cil.recon")
-    fbp = recon.FBP(data, backend="astra")
+    fbp = _cil_fbp(data)
     fbp.set_filter(filter, cutoff)
     image = np.asarray(fbp.run(verbose=0).as_array(), np.float32)
     return image[..., pad : pad + width, pad : pad + width] if pad else image

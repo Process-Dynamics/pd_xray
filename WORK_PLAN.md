@@ -7,7 +7,8 @@ build ahead. Resolve a step's open decisions before starting it. Record decision
 
 Phase 5 (tomography). Latest: 5.13a (fork-safe reading for ML) built; 5.13c-1 (labelling page) and 5.13c-2
 (auto-label) built, all awaiting review. 5.11 (Volumes page) and 5.1 accepted. 5.7c series pipeline ran on a real
-series (user OK pending on its decisions + D14). **Next step: the user chooses** (5.8, 5.12, 5.13b, …).
+series (user OK pending on its decisions + D14). **Next step: the user chooses** (5.8, 5.12, 5.13b, …). D15 (`install.py`, aarch64/DGX Spark) built, awaiting
+review + an x86 run of `install.py` and the IPP comparison test.
 
 Awaiting user OK: 5.7c decisions (`[pipeline]` extra, `Storage.free_space`, writer `resume`/`finish(info)`), D14
 (`cache`/`ChunkCache` public API), 5.13c reviews. Left from Phase 1/2: colleague install + Jetson (1.9); 2.4b (S3)
@@ -27,9 +28,12 @@ and real-NAS/S3 checks (need bucket access, D12).
 ### Environment gotchas
 - `numpy==1.26.4` pins everything (Jetson Orin AGX, linux-aarch64). Deps must support NumPy 1.26, Python 3.10–3.12,
   aarch64. Jetson = system Python 3.10.12; dev env = 3.12; ruff/mypy target 3.10.
-- CIL 26.0.0 + astra-toolbox 2.5.0 (CUDA): conda `ccpi` channel, in `environment-dev.yml` only, **x86 only**, not in
-  any `pyproject.toml` (CIL not on PyPI). `pd_xray.tomo` imports CIL lazily with an "install with conda" error.
-  ASTRA picked cuda-version 13.5 on driver 580; pin `cuda-version=13.0` if it fails.
+- CIL 26.0.0 + astra-toolbox 2.5.0 (CUDA): not in any `pyproject.toml` (CIL not on PyPI); set up by `install.py`
+  (D15). x86: conda `ccpi` channel (also listed in `environment-dev.yml`). aarch64: no conda CIL → built from the
+  source tarball (`SETUPTOOLS_SCM_PRETEND_VERSION`), without Intel IPP → `cil.recon.FBP` refuses to run;
+  `reconstruction._cil_fbp` subclasses it with SciPy filtering (`_filter_rows`). Unpinned cuda-version picks 13.5 on
+  driver 580 → `install.py` pins `cuda-version` to the driver's `__cuda`. DGX Spark (GB10, sm_121, driver 580, CUDA
+  13.0): conda-forge `libastra cuda13.0` works.
 - `imagecodecs=2026.8.16` pinned in both env files (newer needs c-blosc2 2.x, clashes with hdf5plugin 7.1.0;
   conda-forge build runs on NumPy 1.26, pip check warns — documented).
 - Releases = GitHub Release wheels via `--find-links` (no PyPI). Siblings pinned `~=` same minor version.
@@ -119,6 +123,11 @@ and real-NAS/S3 checks (need bucket access, D12).
 
 ## Decisions log (compressed; newest first)
 
+- 2026-12-11: D15 `install.py` (repo root, stdlib only) = one-command setup/update for users: finds conda or
+  installs Miniforge, detects platform + driver CUDA, builds env from `environment*.yml` + CIL/ASTRA (conda or
+  source), checks a GPU FBP. No GPU / Jetson → no reconstruction. SciPy FBP filtering only where CIL lacks IPP (x86
+  unchanged); `test_scipy_filtering_matches_cil_ipp` checks equality on x86. Tested on DGX Spark (aarch64): dev +
+  user modes, 202 tests pass.
 - 2026-12-06: Volumes = OME-Zarr v2, uint16 scale/offset, 128³ chunks, Blosc zstd, ½–⅛ levels, written on numcodecs
   (not zarr-python 3: needs py ≥ 3.11). D14: Volumes viewer reuses dataset/tile machinery (each plane a `VolumePlane`,
   stored levels replace server halving); chunk cache via optional `cache`; 3D = server-rendered cut-away.

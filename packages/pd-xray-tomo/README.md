@@ -3,8 +3,8 @@
 Tomography: raw scans in HDF5 (NXtomo, Data Exchange or a given layout), tomograms over time from projections spread
 over files, angles, dark/flat references, flat/dark correction, sinograms, projection preprocessing (bad pixels and
 detector bands, zingers, flux normalisation, Paganin phase retrieval; NumPy/SciPy) and parallel-beam reconstruction
-(FBP with CIL + ASTRA on the GPU: centre of rotation, rings, slices, whole tomograms slab by slab). CIL is installed with conda, not
-pip: `conda install -c conda-forge -c ccpi cil=26.0.0 astra-toolbox=2.5.0 matplotlib-base`.
+(FBP with CIL + ASTRA on the GPU: centre of rotation, rings, slices, whole tomograms slab by slab). CIL is not on pip:
+`python3 install.py` in the repository sets it up (x86: conda; aarch64: built from source, FBP filtering in SciPy).
 
 ```python
 from pd_xray.tomo import average_references, flat_field_correct, open_tomo_series, sinogram
