@@ -4,11 +4,12 @@ The config holds `SeriesConfig` fields (grouped in sections, see `examples/pd-xr
 plus `input.storage` and `output.storage`:
 
     {type: sftp, host: …, user: …, port: 22, root: /share, key_file: …, host_key: SHA256:…}
-    {type: s3, bucket: …, prefix: …, endpoint_url: …, region: …, profile: …}
+    {type: s3, endpoint_url: …, bucket: …, prefix: …, region: …, profile: …}
     {type: local, root: /data}       (or leave `storage` out: paths are local)
 
-`output.storage: same` (the default) writes to the input storage. Passwords are asked for at the start, never read
-from the file.
+`output.storage: same` (the default) writes to the input storage. Passwords and S3 keys are asked for at the start,
+never read from the file (S3: no keys asked with a `profile`). S3 `endpoint_url`, `bucket` and `prefix` (the folder)
+left out of the file are asked for too, so `{type: s3}` keeps the whole location out of the file.
 """
 
 import argparse
@@ -22,7 +23,7 @@ from pathlib import Path
 from typing import Any
 
 from pd_xray.core import PdXrayError, Progress, import_optional
-from pd_xray.tomo.pipeline import SeriesConfig, plan_series, reconstruct_series
+from pd_xray.tomo.pipeline import SeriesConfig, _location, plan_series, reconstruct_series
 
 logger = logging.getLogger("pd_xray.tomo.cli")
 
@@ -54,13 +55,7 @@ def _open_storage(spec: Mapping[str, Any] | None) -> Any:
     if kind == "local":
         return LocalStorage(spec.get("root", "/"))
     if kind == "s3":
-        return S3Storage(
-            spec["bucket"],
-            prefix=spec.get("prefix", ""),
-            endpoint_url=spec.get("endpoint_url"),
-            region=spec.get("region"),
-            profile=spec.get("profile"),
-        )
+        return _open_s3(spec, S3Storage)
     password = None
     if not spec.get("key_file"):
         password = getpass.getpass(f"Password for {spec['user']}@{spec['host']}: ")
@@ -75,6 +70,34 @@ def _open_storage(spec: Mapping[str, Any] | None) -> Any:
     )
     del password
     storage.check()
+    return storage
+
+
+def _open_s3(spec: Mapping[str, Any], storage_class: Any) -> Any:
+    """An S3 storage; asks for the location values missing from `spec`, and for the keys unless a profile is given."""
+
+    def ask(key: str, prompt: str) -> str:
+        return str(spec[key]) if key in spec else input(prompt).strip()
+
+    endpoint = ask("endpoint_url", "S3 endpoint URL (empty: AWS): ")
+    bucket = ask("bucket", "S3 bucket: ")
+    prefix = ask("prefix", "S3 folder in the bucket (empty: the bucket root): ")
+    if not bucket:
+        raise PdXrayError("An S3 storage needs a bucket.")
+    keys: dict[str, str | None] = {"access_key": None, "secret_key": None}
+    if not spec.get("profile"):
+        keys["access_key"] = getpass.getpass(f"S3 access key for {bucket} (empty: ~/.aws or the environment): ") or None
+        if keys["access_key"]:
+            keys["secret_key"] = getpass.getpass("S3 secret key: ")
+    storage = storage_class(
+        bucket,
+        prefix=prefix,
+        endpoint_url=endpoint or None,
+        region=spec.get("region"),
+        profile=spec.get("profile"),
+        **keys,
+    )
+    del keys
     return storage
 
 
@@ -143,7 +166,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         logger.info(
             "Finished %d time steps: %s",
             len(steps),
-            f"{getattr(destination, 'url', '').rstrip('/')}/{config.zarr_path}",
+            _location(destination, config.zarr_path),
         )
     except (PdXrayError, OSError) as error:  # OSError: missing folders or files, connection failures
         logger.error("%s", error)

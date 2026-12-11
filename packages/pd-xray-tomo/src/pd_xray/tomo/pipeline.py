@@ -630,7 +630,7 @@ def reconstruct_series(
         shape = (len(series.tomograms), series.height, series.width, series.width)
         attributes = {
             "pipeline": config.to_dict(),
-            "source": f"{getattr(source, 'url', 'file://').rstrip('/')}/{config.scan_file}",
+            "source": _location(source, config.scan_file),
             "tomograms": series.tomograms,
             "projections_per_tomogram": series.per_tomogram,
             "units": "1/pixel",
@@ -837,6 +837,23 @@ class SeriesPlan:
         return "\n".join(out)
 
 
+def _location(storage: Any, path: str) -> str:
+    """Where `path` is in `storage` (None: the local disk), without credentials.
+
+    E.g. "sftp://user@nas:22/volume1/scan/scan.h5" or "s3://bucket/folder/scan/scan.h5 at https://s3.lab".
+    """
+    base, at, endpoint = getattr(storage, "url", "file://").partition(" at ")  # S3: "s3://bucket/folder at <endpoint>"
+    return f"{base.rstrip('/')}/{path}{at}{endpoint}"
+
+
+def _storage_details(storage: Any) -> list[str]:
+    """Report lines naming the S3 endpoint, bucket and folder (other storages: none, their URL says it all)."""
+    if not hasattr(storage, "bucket"):
+        return []
+    endpoint = getattr(storage, "endpoint_url", None) or "AWS"
+    return [f"  S3 endpoint {endpoint}, bucket {storage.bucket}, folder {storage.prefix or '(bucket root)'}"]
+
+
 def _gb(n: float) -> str:
     return f"{n / 1e9:,.1f} GB"
 
@@ -863,19 +880,18 @@ def plan_series(
     """
     plan = SeriesPlan()
     add = plan.lines.append
-    source_url = getattr(source, "url", "file://").rstrip("/")
-    output_url = getattr(destination, "url", "file://").rstrip("/")
     try:
         series = _open(config, source)
     except (PdXrayError, OSError) as error:
-        plan.problems.append(f"Can't use {source_url}/{config.scan_file}: {error}")
+        plan.problems.append(f"Can't use {_location(source, config.scan_file)}: {error}")
         return plan
     try:
         scan = series.scan
         n, height, width = scan.projections.shape
         frame_bytes = height * width * scan.projections.dtype.itemsize
         plan.tomograms = series.tomograms
-        add(f"Read from:   {source_url}/{config.scan_file}")
+        add(f"Read from:   {_location(source, config.scan_file)}")
+        plan.lines.extend(_storage_details(source))
         add(f"  projections {n} x {height} x {width} {scan.projections.dtype}")
         add(f"  darks: {series.sources.get('dark', 'none')} (using '{config.dark_frames}')")
         add(f"  flats: {series.sources['flat']} (using '{config.flat_frames}')")
@@ -901,13 +917,17 @@ def plan_series(
                     f"Tomogram {number} spans {span:.2f} {config.angle_unit}, not a multiple of "
                     f"{full_turn:g}: check projections_per_tomogram."
                 )
-        add(f"Write to:    {output_url}/{config.zarr_path}")
+        add(f"Write to:    {_location(destination, config.zarr_path)}")
+        plan.lines.extend(_storage_details(destination))
         add(
             f"  volume per time step {height} x {width} x {width} uint16, {config.voxel_size_um} um voxels, "
             f"{config.levels} extra levels"
         )
         if config.previews:
-            add(f"  previews:  {output_url}/{config.previews}/t<NNNN>_{{xy,xz,yz,3d}}.tif (6 per tomogram)")
+            add(
+                f"  previews:  {_location(destination, config.previews + '/t<NNNN>_{xy,xz,yz,3d}.tif')}"
+                " (6 per tomogram)"
+            )
         _check_output(config, destination, series, plan)
         if not plan.tomograms:
             return plan
