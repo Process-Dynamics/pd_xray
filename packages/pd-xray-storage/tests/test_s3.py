@@ -177,3 +177,41 @@ def test_forked_child_uses_its_own_client(bucket: None) -> None:
         data, client = queue.get(timeout=5)
         assert data == bytes([232, 233, 234, 235])
         assert client != id(storage._client)
+
+
+def _reject_signatures(storage: S3Storage, times: int) -> list[int]:
+    """Make the next `times` put_object calls fail with SignatureDoesNotMatch, as a proxy-damaged request does."""
+    from botocore.awsrequest import AWSResponse
+
+    calls: list[int] = []
+
+    def reject(**kwargs: Any) -> Any:
+        calls.append(1)
+        if len(calls) > times:
+            return None  # sent as usual
+        error = {"Code": "SignatureDoesNotMatch", "Message": "The request signature we calculated does not match"}
+        return AWSResponse("https://s3", 403, {}, None), {"Error": error, "ResponseMetadata": {"HTTPStatusCode": 403}}
+
+    storage._client.meta.events.register("before-call.s3.PutObject", reject)
+    return calls
+
+
+def test_signature_mismatch_is_retried(bucket: None, monkeypatch: pytest.MonkeyPatch) -> None:
+    from pd_xray.storage import s3
+
+    def write_file(storage: S3Storage, path: str, data: bytes) -> None:
+        upload = storage.upload(path, len(data), 0.0)
+        upload.write(data)
+        upload.commit()
+
+    monkeypatch.setattr(s3.time, "sleep", lambda seconds: None)
+    with S3Storage("lab", prefix="out", **KEYS) as storage:
+        calls = _reject_signatures(storage, s3.SIGNATURE_RETRIES)  # rejected 3 times, then accepted
+        write_file(storage, "series.zarr/0/0/1/2/3", b"chunk")
+        assert len(calls) == s3.SIGNATURE_RETRIES + 1
+        assert storage.read_range("series.zarr/0/0/1/2/3", 0, 5) == b"chunk"
+
+        calls = _reject_signatures(storage, 99)  # always rejected: wrong keys
+        with pytest.raises(AuthenticationError, match=r"put_object of 'series.zarr/0/0/1/2/4' in s3://lab/out"):
+            write_file(storage, "series.zarr/0/0/1/2/4", b"chunk")
+        assert len(calls) == s3.SIGNATURE_RETRIES + 1

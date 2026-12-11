@@ -81,6 +81,8 @@ and real-NAS/S3 checks (need bucket access, D12).
     levels. Synology works; real S3 = user.
   - **5.7d** S3 in the series run [~]: `{type: s3}` in a config asks for endpoint, bucket, folder (unless given) and
     keys (unless `profile`); dry run prints them. `explore_series.ipynb` asks both storages at the start.
+    `S3Storage` retries SignatureDoesNotMatch 3× (1/2/4 s; rare false rejections stopped a run after 20 tomograms on
+    Ceph); S3 errors name the operation and file.
   - **5.7c** series pipeline: tomo `pipeline` (`SeriesConfig`, `plan_series` dry run, `reconstruct_series`),
     `previews`, `cli` (`pd-xray-tomo reconstruct CONFIG [--dry-run] [--log]`). Open: grow one store per scan (vs new
     zarr_path for new time steps); slab-edge Paganin margin ≤ 3e-5; SFTP free-space may be unknown; decisions await OK.

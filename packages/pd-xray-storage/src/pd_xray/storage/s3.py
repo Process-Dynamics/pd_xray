@@ -9,6 +9,7 @@ import contextlib
 import hashlib
 import logging
 import os
+import time
 from collections import deque
 from collections.abc import Callable
 from concurrent.futures import Future, ThreadPoolExecutor
@@ -23,6 +24,9 @@ T = TypeVar("T")
 
 _AUTH_CODES = {"InvalidAccessKeyId", "SignatureDoesNotMatch", "AccessDenied", "403", "ExpiredToken", "InvalidToken"}
 _MISSING_CODES = {"NoSuchKey", "NoSuchBucket", "404", "NotFound", "NoSuchUpload"}
+SIGNATURE_RETRIES = 3
+"""Retries of a request rejected with SignatureDoesNotMatch. Some S3-compatible services (e.g. Ceph behind a proxy)
+reject a rare request although the keys are right; botocore doesn't retry it. Waits 1, 2, 4 s."""
 
 MIN_PART_BYTES = 8 << 20
 """Smallest multipart upload part; smaller files are uploaded in one request. S3 allows at most 10 000 parts, so
@@ -119,12 +123,30 @@ class S3Storage(Storage):
         return "/".join(part for part in (self.prefix, path) if part)
 
     def _call(self, method: str, path: str, **kwargs: Any) -> Any:
-        """Call a client method on the bucket, with errors translated."""
-        return self._guard(lambda: getattr(self._client, method)(Bucket=self.bucket, **kwargs), path)
+        """Call a client method on the bucket, with errors translated and SignatureDoesNotMatch retried."""
 
-    def _guard(self, work: Callable[[], T], path: str) -> T:
-        """Run `work`, translating botocore errors about `path` into storage errors."""
+        def request() -> Any:
+            for attempt in range(SIGNATURE_RETRIES + 1):
+                try:
+                    return getattr(self._client, method)(Bucket=self.bucket, **kwargs)
+                except self._exceptions.ClientError as exc:
+                    if _code(exc) != "SignatureDoesNotMatch" or attempt == SIGNATURE_RETRIES:
+                        raise
+                    logger.warning(
+                        "S3 rejected %s of %r (SignatureDoesNotMatch); retry %d of %d",
+                        method,
+                        path,
+                        attempt + 1,
+                        SIGNATURE_RETRIES,
+                    )
+                    time.sleep(2**attempt)
+
+        return self._guard(request, path, method)
+
+    def _guard(self, work: Callable[[], T], path: str, operation: str = "") -> T:
+        """Run `work`, translating botocore errors about `path` (from `operation`) into storage errors."""
         exceptions = self._exceptions
+        what = f"{operation} of {path!r}" if operation else repr(path)
         try:
             return work()
         except exceptions.NoCredentialsError:
@@ -134,17 +156,17 @@ class S3Storage(Storage):
         except (exceptions.EndpointConnectionError, exceptions.ConnectTimeoutError) as exc:
             raise StorageConnectionError(f"Can't reach the S3 service: {exc}.") from None
         except exceptions.ClientError as exc:
-            code = str(exc.response.get("Error", {}).get("Code", ""))
+            code = _code(exc)
             message = exc.response.get("Error", {}).get("Message") or code
             if code in _AUTH_CODES:
                 raise AuthenticationError(
-                    f"S3 refused access to {self.url}: {message}. Check the keys and the bucket's permissions."
+                    f"S3 refused {what} in {self.url}: {message}. Check the keys and the bucket's permissions."
                 ) from None
             if code == "NoSuchBucket":
                 raise FileNotFoundError(f"Bucket '{self.bucket}' doesn't exist.") from None
             if code in _MISSING_CODES:
                 raise FileNotFoundError(f"No such file or folder: {path!r} in {self.url}") from None
-            raise StorageError(f"S3 error for {path!r} in {self.url}: {message}") from None
+            raise StorageError(f"S3 error in {what} in {self.url}: {message}") from None
 
     def _head_bucket(self) -> None:
         try:
@@ -235,6 +257,11 @@ class S3Storage(Storage):
 
     def close(self) -> None:
         self._client.close()
+
+
+def _code(error: Any) -> str:
+    """Error code of a botocore ClientError."""
+    return str(error.response.get("Error", {}).get("Code", ""))
 
 
 def _modified(head: dict[str, Any]) -> float:
