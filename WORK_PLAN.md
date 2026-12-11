@@ -36,6 +36,10 @@ and real-NAS/S3 checks (need bucket access, D12).
   13.0): conda-forge `libastra cuda13.0` works.
 - `imagecodecs=2026.8.16` pinned in both env files (newer needs c-blosc2 2.x, clashes with hdf5plugin 7.1.0;
   conda-forge build runs on NumPy 1.26, pip check warns — documented).
+- `ipykernel=7.4.0` in both env files (notebooks; not a package dependency). 7.4 needs Python ≥ 3.11: Jetson pip
+  line uses 7.3.0.
+- cryptography ≥ 51 deprecates DSA; asyncssh (2.24.x) names it at import. `sftp._asyncssh()` ignores that warning
+  (test: `test_import_is_quiet`). Not pinning cryptography: it is a security library.
 - Releases = GitHub Release wheels via `--find-links` (no PyPI). Siblings pinned `~=` same minor version.
 - Built UI (`pd-xray-server/.../static/`) is committed; rebuild + commit after frontend changes. nbstripout filter
   required (install once per clone).

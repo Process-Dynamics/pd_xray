@@ -183,6 +183,8 @@ import sys
 import numpy as np
 import pd_xray.core, pd_xray.io, pd_xray.processing, pd_xray.storage, pd_xray.tomo, pd_xray.server
 print("ok|pd_xray libraries and web app load (NumPy " + np.__version__ + ")", flush=True)
+import ipykernel
+print("ok|Notebook kernel (ipykernel " + ipykernel.__version__ + ")", flush=True)
 if sys.argv[1] == "1":
     import astra
     if not astra.use_cuda():
