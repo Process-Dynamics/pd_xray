@@ -1,6 +1,8 @@
 """SFTPStorage against an in-process asyncssh SFTP server (password "secret", chrooted to a temp folder)."""
 
 import asyncio
+import subprocess
+import sys
 import threading
 from collections.abc import Iterator
 from pathlib import Path
@@ -272,3 +274,10 @@ def test_reads_in_a_forked_child(server: _Sftp) -> None:
         assert not hung, "the forked child hung"
         assert queue.get(timeout=5) == bytes([232, 233, 234, 235])
         assert storage.read_range("scans/0042/a.bin", 2, 2) == bytes([2, 3])
+
+
+def test_import_is_quiet() -> None:
+    # cryptography >= 51 deprecates DSA, which asyncssh names at import; users should not see that warning.
+    code = "from pd_xray.storage.sftp import _asyncssh; _asyncssh()"
+    result = subprocess.run([sys.executable, "-W", "error", "-c", code], capture_output=True, text=True, check=False)
+    assert result.returncode == 0, result.stderr

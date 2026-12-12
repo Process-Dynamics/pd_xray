@@ -5,7 +5,10 @@ from typing import Any
 
 from pd_xray.core import MissingDependencyError
 
-INSTALL = "conda install -c conda-forge -c ccpi cil=26.0.0 astra-toolbox=2.5.0 matplotlib-base"
+INSTALL = (
+    "python3 install.py (in the pd_xray folder; any platform), or on x86: "
+    "conda install -c conda-forge -c ccpi cil=26.0.0 astra-toolbox=2.5.0 matplotlib-base"
+)
 
 
 def cil_module(module: str) -> Any:

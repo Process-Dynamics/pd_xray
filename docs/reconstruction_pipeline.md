@@ -6,15 +6,8 @@ OME-Zarr series you can view and label. Two steps: **explore** one scan to build
 
 ## 1. Install the reconstruction dependencies
 
-The web-app environment (`environment.yml`) does **not** include them. Add CIL, ASTRA, matplotlib and Jupyter
-(x86 with an NVIDIA GPU):
-
-```bash
-conda activate pd-xray
-conda install -c conda-forge -c ccpi cil=26.0.0 astra-toolbox=2.5.0 matplotlib-base jupyterlab
-```
-
-Details and the Jetson note: [installation](installation.md#conda-recommended).
+`python3 install.py` in the `pd_xray` folder adds CIL, ASTRA, matplotlib and Jupyter when the computer has an
+NVIDIA GPU (x86 or aarch64). Details and manual install: [installation](installation.md#automatic-recommended).
 
 ## 2. Explore the scan and build a config
 

@@ -16,6 +16,7 @@ dependencies:
   - scipy=1.15.2
   - scikit-image=0.25.2
   - pyyaml=6.0.3
+  - ipykernel=7.4.0           # Jupyter kernel: run the notebooks (VS Code, JupyterLab); 7.3.0 last for Python 3.10
   - ccpi::cil=26.0.0           # reconstruction in pd_xray.tomo (imported when used); x86 only for now (D13)
   - astra-toolbox=2.5.0        # CIL's GPU backend (CUDA build)
   - matplotlib-base=3.11.2     # imported by cil.processors; also for notebooks

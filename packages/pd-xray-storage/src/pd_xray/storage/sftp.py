@@ -11,6 +11,7 @@ import logging
 import os
 import posixpath
 import threading
+import warnings
 from collections.abc import Awaitable, Callable, Coroutine
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, TypeVar, cast
@@ -30,7 +31,10 @@ _MAX_REQUESTS = 128
 
 
 def _asyncssh() -> Any:
-    return import_optional("asyncssh", "sftp", "pd-xray-storage")
+    # cryptography >= 51 deprecates DSA, which asyncssh still names at import (harmless; DSA keys are not used here).
+    with warnings.catch_warnings():
+        warnings.filterwarnings("ignore", message="DSA is deprecated")
+        return import_optional("asyncssh", "sftp", "pd-xray-storage")
 
 
 class SFTPStorage(Storage):

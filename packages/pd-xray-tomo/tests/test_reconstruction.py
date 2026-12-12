@@ -102,6 +102,30 @@ def test_slice_values() -> None:
     assert np.median(image[:5, :5]) == pytest.approx(0.0, abs=0.002)  # air
 
 
+@pytest.mark.parametrize("rows", [None, 3])
+def test_scipy_filtering_matches_cil_ipp(rows: int | None) -> None:
+    """The SciPy filtering used where CIL has no IPP (aarch64) equals CIL's IPP filtering. Runs on x86 only."""
+    from cil.recon import FBP
+    from cil.recon.FBP import has_ipp
+
+    from pd_xray.tomo.reconstruction import _filter_rows, acquisition_geometry
+
+    if not has_ipp:
+        pytest.skip("CIL was built without IPP: nothing to compare with")
+    sino = disc_sinogram(ANGLES)
+    values = sino if rows is None else np.stack([sino * (r + 1) for r in range(rows)])  # (vertical, angle, x)
+    data = acquisition_geometry(ANGLES, "degree", WIDTH, rows, 2.5).allocate(None)
+    data.fill(values)
+    for name, cutoff in (("ram-lak", 1.0), ("shepp-logan", 0.8)):
+        fbp = FBP(data, backend="astra")
+        fbp.set_filter(name, cutoff)
+        ipp, ours = data.copy(), data.copy()
+        fbp._pre_filtering(ipp)
+        _filter_rows(fbp, ours)
+        expected = ipp.as_array()
+        np.testing.assert_allclose(ours.as_array(), expected, atol=1e-5 * float(np.abs(expected).max()))
+
+
 def test_volume_in_slabs_matches_slices(tmp_path: Path) -> None:
     rows = 7
     scales = np.arange(1, rows + 1) / 4  # row r is the phantom scaled by (r + 1) / 4

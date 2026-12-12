@@ -1,28 +1,51 @@
 # Installation
 
-## Conda (recommended)
+## Automatic (recommended)
 
-Needs git and [Miniforge](https://conda-forge.org/download/) (any conda works; use the conda-forge channel).
+Needs git and Python 3. Linux or macOS (Windows: install Miniforge first, run it from the Miniforge Prompt).
 
 ```bash
 git clone https://github.com/Process-Dynamics/pd_xray.git
 cd pd_xray
+python3 install.py          # once (asks Standard/Developer, GPU reconstruction); --help for flags
+python3 run.py              # each time: a terminal with the env active (`exit` leaves it)
+pd-xray serve --root /path/to/data
+```
+
+`install.py`: finds conda (or offers to install Miniforge) → reads the platform and the NVIDIA driver's CUDA version
+→ creates or updates the env from `environment.yml` (`environment-dev.yml` with `--dev`), adding CIL 26.0.0 + ASTRA
+2.5.0 pinned to that CUDA version, plus matplotlib and JupyterLab → builds CIL from source where conda has no build
+(aarch64, e.g. DGX Spark) → checks imports and a small GPU reconstruction. No NVIDIA driver (or a Jetson): no
+reconstruction, everything else installed. Output goes to `~/.cache/pd-xray/install.log` (`--verbose` shows it).
+After the check passes it writes `<env>/etc/pd-xray-setup.json`; run again, it changes nothing unless you answer
+"update" (an interrupted setup continues). After `git pull`: `python3 install.py --update` (`--rebuild-cil` to
+recompile CIL). Scripts/CI: `--yes` (no questions), `--dev`, `--name`, `--no-reconstruction`.
+
+`run.py` lists the conda envs with pd_xray (asks if several; `--name` picks one), shows what's installed and some
+commands, then opens a new bash/zsh with the env active (a program can't activate conda in its parent shell). No
+pd_xray env: it says so and points to `install.py`. Other shells/Windows: it prints `conda activate NAME`.
+
+On aarch64, CIL is built without Intel IPP (x86 only); `pd_xray.tomo` then does CIL's FBP filtering with SciPy (same
+result; `test_scipy_filtering_matches_cil_ipp` compares it with IPP on x86).
+
+## Conda (manual)
+
+```bash
 conda env create -f environment.yml
 conda activate pd-xray
-pd-xray serve --root /path/to/data
 ```
 
 `environment.yml` pins every dependency to an exact version (NumPy 1.26.4, matching the lab's Jetson) and installs
 all six packages from the `packages/` folder. The web UI is already built; Node isn't needed.
 
-Reconstruction (`pd_xray.tomo`, CIL + ASTRA) is not on PyPI and not in `environment.yml`. Add it, plus the
-`matplotlib` and `jupyterlab` the exploration notebook needs, with:
+Reconstruction (`pd_xray.tomo`, CIL + ASTRA) is not on PyPI and not in `environment.yml`; `install.py` adds it.
+By hand on x86 with an NVIDIA GPU (`cuda-version` = the "CUDA Version" `nvidia-smi` shows):
 
 ```bash
-conda install -c conda-forge -c ccpi cil=26.0.0 astra-toolbox=2.5.0 matplotlib-base jupyterlab
+conda install -c conda-forge -c ccpi cil=26.0.0 astra-toolbox=2.5.0 cuda-version=13.0 matplotlib-base jupyterlab
 ```
 
-(x86 with an NVIDIA GPU; `environment-dev.yml` includes CIL + ASTRA.) Then follow the
+Then follow the
 [reconstruction guide](reconstruction_pipeline.md). Reconstruction internals: [tomo.md](tomo.md#8-reconstruction-cil-gpu).
 
 `pip check` reports "imagecodecs 2026.8.16 has requirement numpy>=2.1": harmless. conda-forge builds it to run on
@@ -39,6 +62,8 @@ pd-xray serve --help
 > which conflicts with the new ones.
 
 ### Updating
+
+`python3 install.py --update` after `git pull`, or by hand:
 
 ```bash
 cd pd_xray
@@ -97,7 +122,7 @@ python3 -m venv ~/pd-xray-venv
 source ~/pd-xray-venv/bin/activate
 pip install numpy==1.26.4 h5py==3.16.0 hdf5plugin==7.1.0 tifffile==2025.5.10 pillow==12.3.0 scipy==1.15.3 \
     scikit-image==0.25.2 pyyaml==6.0.3 asyncssh==2.24.0 boto3==1.43.114 fastapi==0.142.2 uvicorn==0.54.0 \
-    websockets==16.1.1 numcodecs==0.13.1   # numcodecs: no aarch64 wheel on PyPI, builds from source (or conda-forge)
+    websockets==16.1.1 ipykernel==7.3.0 numcodecs==0.13.1   # numcodecs: no aarch64 wheel on PyPI, builds from source (or conda-forge)
 pip install ./packages/pd-xray-core "./packages/pd-xray-storage[all]" "./packages/pd-xray-io[all]" \
     ./packages/pd-xray-processing ./packages/pd-xray-tomo ./packages/pd-xray-server
 ```

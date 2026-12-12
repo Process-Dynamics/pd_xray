@@ -37,17 +37,18 @@ Linux, macOS, Windows (WSL); Python 3.10–3.12. See the
 
 ## Run the web app
 
-Needs [Miniforge](https://conda-forge.org/download/) (or another conda) and git.
+Needs git and Python 3 (any conda is found or Miniforge installed automatically).
 
 ```bash
 git clone https://github.com/Process-Dynamics/pd_xray.git
 cd pd_xray
-conda env create -f environment.yml
-conda activate pd-xray
+python3 install.py                       # once: asks what you need, sets everything up
+python3 run.py                           # each time: opens a terminal ready to use pd_xray
 pd-xray serve --root /path/to/your/data  # opens http://127.0.0.1:8000
 ```
 
-Next time, only the last two lines. Ctrl-C stops it. Installing from a release, updating, the Jetson or a shared lab
+`install.py` installs Miniforge if needed, and GPU reconstruction (CIL + ASTRA) if there is an NVIDIA GPU (x86 or
+ARM, e.g. DGX Spark). After `git pull`: `python3 install.py --update`. Ctrl-C stops it. Installing from a release, updating, the Jetson or a shared lab
 server: [installation](docs/installation.md).
 
 ## The pages

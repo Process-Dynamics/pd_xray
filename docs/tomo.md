@@ -232,7 +232,7 @@ tomogram (960 frames of ~4 MB) reads ~4 GB, so prefer few tomograms or a region 
 Parallel-beam FBP with [CIL](https://tomographicimaging.github.io/CIL/) and its ASTRA GPU backend. Workflow: find and
 check the centre in a notebook, then reconstruct the whole tomogram from a script.
 
-CIL is not on PyPI: install it with conda (the dev environment has it; x86 only for now):
+CIL is not on PyPI: `python3 install.py` installs it (conda on x86, built from source on aarch64). By hand on x86:
 
 ```bash
 conda install -c conda-forge -c ccpi cil=26.0.0 astra-toolbox=2.5.0 matplotlib-base
