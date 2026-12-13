@@ -9,6 +9,7 @@ import { FileBrowser, type OpenRequest } from "../FileBrowser";
 import { FrameSlider } from "../FrameSlider";
 import { PipelineActions } from "../PipelineActions";
 import { type EditableStep, editableStep, newStep, ProcessingPanel } from "../ProcessingPanel";
+import { SaveSlice } from "../SaveSlice";
 import { clampFrame } from "../scheduling";
 import { useShell } from "../Shell";
 import { type View, Viewer } from "../Viewer";
@@ -261,6 +262,15 @@ export function RadiographyPage() {
               onAutoContrast={(mode) => void autoContrast(mode)}
               onDatasetRange={() => void datasetRange()}
             >
+              <SaveSlice
+                name={dataset.name}
+                image={
+                  shown && shown.dataset.id === dataset.id
+                    ? { datasetId: dataset.id, frame: shown.frame, display: activeDisplay, pipeline: shownPipeline }
+                    : null
+                }
+                onError={showError}
+              />
               <ProcessingPanel
                 operations={operations}
                 steps={steps}

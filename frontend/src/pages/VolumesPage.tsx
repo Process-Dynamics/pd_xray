@@ -24,6 +24,7 @@ import { DisplayPanel } from "../DisplayPanel";
 import { FileBrowser, type FileSelection } from "../FileBrowser";
 import { formatValue } from "../format";
 import { IndexSlider } from "../IndexSlider";
+import { SaveSlice } from "../SaveSlice";
 import { useShell } from "../Shell";
 import { type View, Viewer } from "../Viewer";
 
@@ -339,6 +340,11 @@ export function VolumesPage() {
               onDisplay={setDisplay}
               onAutoContrast={(mode) => void autoContrast(mode)}
             >
+              <SaveSlice
+                name={shownAny?.dataset.name ?? baseName(volume.paths[0] ?? "volume")}
+                image={shownAny ? { datasetId: shownAny.dataset.id, frame: shownAny.frame, display } : null}
+                onError={showError}
+              />
               <h3>Volume</h3>
               <dl className="volume-info">
                 <dt>Stores</dt>

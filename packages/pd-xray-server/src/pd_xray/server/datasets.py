@@ -26,7 +26,17 @@ from pd_xray.processing.pipeline import Reference
 from pd_xray.server.cache import LRUCache
 from pd_xray.server.colormaps import COLORMAPS
 from pd_xray.server.references import average_files, reference_files
-from pd_xray.server.render import ImageFormat, encode, frame_stats, halve, histogram, level_count, to_uint8
+from pd_xray.server.render import (
+    DownloadFormat,
+    ImageFormat,
+    encode,
+    encode_tiff,
+    frame_stats,
+    halve,
+    histogram,
+    level_count,
+    to_uint8,
+)
 from pd_xray.storage import Storage
 from pd_xray.tomo import Output, TomoLayout, TomoSeries, flat_field_correct, open_tomo_series, sinogram
 from pd_xray.tomo.labels import SeriesLabels
@@ -856,3 +866,36 @@ class DatasetStore:
         key = ("tile", entry.id, index, pipeline, level, column, row, fmt, vmin, vmax, cmap, tone)
         result: bytes = self.cache.get_or_compute(key, render)
         return result
+
+    def frame_image(
+        self,
+        entry: OpenDataset,
+        index: tuple[int, ...],
+        fmt: DownloadFormat,
+        vmin: float | None = None,
+        vmax: float | None = None,
+        cmap: str = "grey",
+        pipeline: str | None = None,
+        tone: str | None = None,
+    ) -> bytes:
+        """The whole frame as one downloadable file ("save the slice"). Not cached (one-off export).
+
+        `tiff` keeps the raw values at full resolution (native dtype, or float32 for a processed view); `png` is the
+        rendered 8-bit view (contrast `vmin`..`vmax`, colour map `cmap`, display `tone`), exactly as shown on screen.
+
+        Raises:
+            PdXrayError: For an unknown colour map (png).
+        """
+        data = self.frame(entry, index, pipeline)
+        if fmt == "tiff":
+            return encode_tiff(data)
+        if cmap not in COLORMAPS:
+            raise PdXrayError(f"Unknown colour map '{cmap}'. Known: {', '.join(COLORMAPS)}.")
+        if vmin is None or vmax is None:
+            stats = self.stats(entry, index, pipeline)
+            vmin = stats["low"] if vmin is None else vmin
+            vmax = stats["high"] if vmax is None else vmax
+        image = to_uint8(data, vmin, vmax, tone)
+        if image.ndim == 2 and cmap != "grey":
+            image = COLORMAPS[cmap][image]
+        return encode(image, "png")

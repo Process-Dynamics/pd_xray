@@ -48,7 +48,15 @@ from pd_xray.server.datasets import DatasetStore, NotFoundError, jsonable
 from pd_xray.server.isolated import run_isolated
 from pd_xray.server.jobs import JobManager
 from pd_xray.server.paths import AccessDeniedError, list_directory, resolve_path
-from pd_xray.server.render import MEDIA_TYPES, ImageFormat, parse_tone
+from pd_xray.server.render import (
+    DOWNLOAD_MEDIA,
+    MEDIA_TYPES,
+    DownloadFormat,
+    ImageFormat,
+    encode,
+    encode_tiff,
+    parse_tone,
+)
 from pd_xray.server.runs import PIPELINE_EXTENSIONS, check_run, run_pipeline, save_pipeline
 from pd_xray.server.settings import Settings
 from pd_xray.storage import HostKeyError, LocalStorage, Storage, copy, join_path, normalise_path
@@ -150,6 +158,12 @@ def _gunzip_mask(body: bytes, height: int, width: int) -> NDArray[np.uint8]:
     if len(raw) != height * width or unzip.unconsumed_tail or not unzip.eof:
         raise PdXrayError(f"The mask must be {height} x {width} bytes, gzip-compressed.")
     return np.frombuffer(raw, np.uint8).reshape(height, width)
+
+
+def _download_headers(name: str, frame: str, fmt: DownloadFormat) -> dict[str, str]:
+    """Content-Disposition for a "save the slice" download, so a direct link saves a sensibly named file."""
+    stem = re.sub(r"[^\w.-]+", "_", f"{Path(name).stem}_{frame}").strip("_") or "slice"
+    return {"Content-Disposition": f'attachment; filename="{stem}.{"tif" if fmt == "tiff" else fmt}"'}
 
 
 def _gzip_response(data: NDArray[np.uint8]) -> Response:
@@ -699,6 +713,21 @@ def create_app(settings: Settings) -> FastAPI:
 
         return await run_in_threadpool(clean)
 
+    @app.post("/api/volumes/{volume_id}/mask-image.{fmt}")
+    async def volume_mask_image(volume_id: str, fmt: DownloadFormat, http: Request) -> Response:
+        """Encode the posted slice mask (body: (y, x) uint8 gzip) as one downloadable file: the raw class indices
+        (0 = not labelled), `png` as an 8-bit grey image, `tiff` keeping the uint8 values. For "save the mask"."""
+        series, _ = store.volume(volume_id)
+        height, width = series.shape[2:]
+        body = await http.body()
+
+        def render() -> Response:
+            mask = _gunzip_mask(body, height, width)
+            content = encode_tiff(mask) if fmt == "tiff" else encode(mask, "png")
+            return Response(content, media_type=DOWNLOAD_MEDIA[fmt], headers=_download_headers("mask", "", fmt))
+
+        return await run_in_threadpool(render)
+
     @app.get("/api/datasets")
     def list_datasets() -> list[dict[str, Any]]:
         return [store.info(entry) for entry in store.list()]
@@ -811,6 +840,26 @@ def create_app(settings: Settings) -> FastAPI:
         content = store.tile(entry, index, level, column, row, fmt, vmin, vmax, cmap, pipeline, parse_tone(tone))
         # Ids are new on every open, so a tile URL never changes meaning while the dataset is open.
         return Response(content, media_type=MEDIA_TYPES[fmt], headers={"Cache-Control": "private, max-age=3600"})
+
+    @app.get("/api/datasets/{dataset_id}/frames/{frame}/image.{fmt}")
+    def frame_image(
+        dataset_id: str,
+        frame: str,
+        fmt: DownloadFormat,
+        vmin: float | None = None,
+        vmax: float | None = None,
+        cmap: str = "grey",
+        pipeline: str | None = None,
+        tone: str | None = None,
+    ) -> Response:
+        """The whole frame as one downloadable file ("save the slice"). `png` is the rendered 8-bit view (contrast
+        `vmin`..`vmax`, colour map `cmap`, display `tone`), exactly as on screen; `tiff` keeps the raw data values at
+        full resolution (native dtype, or float32 for a processed view). `pipeline` (from …/preview) exports the
+        processed frame."""
+        entry = store.get(dataset_id)
+        index = store.parse_frame(entry, frame)
+        content = store.frame_image(entry, index, fmt, vmin, vmax, cmap, pipeline, parse_tone(tone))
+        return Response(content, media_type=DOWNLOAD_MEDIA[fmt], headers=_download_headers(entry.path.name, frame, fmt))
 
     @app.get("/api/pipelines")
     def load_pipeline(path: str) -> dict[str, Any]:

@@ -150,6 +150,12 @@ and real-NAS/S3 checks (need bucket access, D12).
   skips the question. No GPU / Jetson → no reconstruction. SciPy FBP filtering only where CIL lacks IPP (x86
   unchanged); `test_scipy_filtering_matches_cil_ipp` checks equality on x86. Tested on DGX Spark (aarch64): dev +
   user modes, 202 tests pass.
+- 2026-12-13: "Save the slice" export on all four viewer pages (Radiography/Tomography/Volumes/Labelling). New public
+  endpoints `GET /api/datasets/{id}/frames/{frame}/image.{png|tiff}` (png = rendered 8-bit view as on screen, tiff =
+  raw data values, native dtype / float32 processed; not cached) and `POST /api/volumes/{id}/mask-image.{png|tiff}`
+  (label mask = raw class indices). Front end `SaveSlice.tsx` + `download.ts`. Ad-hoc user request, not a plan step.
+  CAVEAT (noted, not blocking): these were added without the usual public-API sign-off — OK for now because the
+  server isn't on a public network, but revisit before any hosted/multi-user deployment.
 - 2026-12-06: Volumes = OME-Zarr v2, uint16 scale/offset, 128³ chunks, Blosc zstd, ½–⅛ levels, written on numcodecs
   (not zarr-python 3: needs py ≥ 3.11). D14: Volumes viewer reuses dataset/tile machinery (each plane a `VolumePlane`,
   stored levels replace server halving); chunk cache via optional `cache`; 3D = server-rendered cut-away.
