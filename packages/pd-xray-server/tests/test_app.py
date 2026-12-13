@@ -806,3 +806,39 @@ def test_volume_labels(client: TestClient, root: Path) -> None:
     assert client.get(base).json()["labelled"] == [[1, 2]]
     assert client.delete(f"{base}/1/2").json()["labelled"] == []
     assert client.get(f"{base}/1/2").status_code == 204
+
+
+def test_volume_segment(client: TestClient, root: Path) -> None:
+    """Train a classifier from scribbles and label the whole slice (gzip both ways)."""
+    import gzip
+
+    from pd_xray.io.omezarr import OmeZarrWriter
+
+    image = np.zeros((6, 30, 40), np.float32)
+    image[:, 5:15, 10:30] = 0.3  # a bright block in every slice
+    with OmeZarrWriter(root / "s.zarr", (1, *image.shape), 1.1, (0.0, 0.5), levels=1, chunk=16,
+                       attributes={"tomograms": [0]}) as w:  # fmt: skip
+        w.write(0, image)
+        w.finish(0)
+    vid = client.post("/api/volumes", json={"paths": [str(root / "s.zarr")]}).json()["id"]
+
+    scribbles = np.zeros((30, 40), np.uint8)
+    scribbles[0:4, 0:4] = 1  # a few background pixels
+    scribbles[8:12, 18:22] = 2  # a few block pixels
+    out = client.post(
+        f"/api/volumes/{vid}/segment",
+        params={"time": 0, "z": 2},
+        content=gzip.compress(scribbles.tobytes()),
+        headers={"Content-Type": "application/gzip"},
+    )
+    assert out.status_code == 200 and out.headers["content-encoding"] == "gzip"
+    prediction = np.frombuffer(out.content, np.uint8).reshape(30, 40)
+    assert set(np.unique(prediction)) <= {1, 2}
+    assert (prediction[5:15, 10:30] == 2).mean() > 0.9  # the block is the second class
+    assert (prediction[20:30, 0:10] == 1).all()  # background is the first
+
+    one_class = np.zeros((30, 40), np.uint8)
+    one_class[0:4, 0:4] = 1
+    bad = client.post(f"/api/volumes/{vid}/segment", params={"time": 0, "z": 2},
+                      content=gzip.compress(one_class.tobytes()))  # fmt: skip
+    assert bad.status_code == 400 and "two classes" in bad.json()["detail"]

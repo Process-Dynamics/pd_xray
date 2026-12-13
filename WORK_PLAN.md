@@ -114,6 +114,16 @@ and real-NAS/S3 checks (need bucket access, D12).
 - **5.10** automated pipeline (user step 3): Synology → reconstruct → S3; job per tomogram, logs, resumable.
 - **5.12** time series (user step 5, main goal): reconstruct every tomogram, same settings, time slider, no averaging.
 - **5.13b** one store per scan: time axis = every tomogram, created full length, runs fill tomograms.
+- **5.13c-4** trained auto-label (ilastik-style pixel classifier): BUILT, awaiting user test.
+  `pd_xray.processing.trainable` (`train_segmenter`/`segment_from_labels`/`TrainableSegmenter`/`FeatureConfig`):
+  `skimage.feature.multiscale_basic_features` (intensity+edges+texture, sigma 1–16) + sklearn RandomForest, trained on
+  the current slice's non-zero labels (scribbles) → predicts the whole slice. Server `POST …/volumes/{id}/segment`
+  (scribble mask gzip in, predicted mask gzip out, threadpool); UI "Segment from my labels" in `AutoLabelPanel`
+  (preview → Apply/Discard like the Otsu pre-annotation). Resolved: scikit-learn is the `[ml]` extra of
+  pd-xray-processing (server depends on `[ml]`; added to both env files, pinned 1.6.1); 2D features; trained per
+  request on the current slice only; model not persisted; synchronous (no job yet). Still open: "start from previous
+  slice", retrain-loop UX, training across slices/3D, keeping a model to run on the whole volume, background job +
+  progress, `min_proba` exposure.
 - **5.13c-3** export (nnU-Net v2; 0 = ignore label).
 - **Backlog**: 3D views, segmentation/dendrite analysis, auth, reconstruction on Jetson / in the UI.
 
@@ -126,6 +136,10 @@ and real-NAS/S3 checks (need bucket access, D12).
   endpoint/bucket/prefix + file list. No credentials ever committed. **User to decide on purging history.**
 
 ## Decisions log (compressed; newest first)
+
+- 2026-12-12: 5.13c-4 BUILT: random-forest pixel classifier trained on the user's labels, to speed up labelling
+  (Otsu bands can't separate IMCs/dendrites by texture/shape). New dep scikit-learn as pd-xray-processing `[ml]` extra
+  (server depends on it; env files pinned 1.6.1). nnU-Net (5.13c-3) later, once enough slices exist.
 
 - 2026-12-11: D15 two stdlib-only scripts at repo root + shared `_setup_common.py` (colours, questions, spinner,
   conda/env lookup): `install.py` (asks Standard/Developer + reconstruction, shows a plan, logs to

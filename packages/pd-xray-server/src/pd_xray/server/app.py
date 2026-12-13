@@ -37,6 +37,7 @@ from pd_xray.processing import (
     clean_labels,
     intensity_bands,
     otsu_thresholds,
+    segment_from_labels,
     similar_region,
     tone_map,
 )
@@ -666,6 +667,23 @@ def create_app(settings: Settings) -> FastAPI:
         """Band of each pixel of an xy slice (0: up to the first threshold, …; 255: no value): (y, x) uint8 (gzip)."""
         values = slice_values(volume_id, request.time, request.z)
         return _gzip_response(intensity_bands(values, request.thresholds, request.sigma))
+
+    @app.post("/api/volumes/{volume_id}/segment")
+    async def volume_segment(volume_id: str, time: int, z: int, http: Request) -> Response:
+        """Train a classifier on the labelled pixels of the posted scribble mask (body: (y, x) uint8 gzip) and label
+        the whole xy slice from its features (random forest; see `pd_xray.processing.segment_from_labels`). Returns the
+        predicted (y, x) uint8 mask (gzip)."""
+        series, _ = store.volume(volume_id)
+        if not 0 <= z < series.shape[1]:
+            raise PdXrayError(f"Slice {z} is outside 0 to {series.shape[1] - 1}.")
+        height, width = series.shape[2:]
+        body = await http.body()
+
+        def segment() -> Response:
+            scribbles = _gunzip_mask(body, height, width)
+            return _gzip_response(segment_from_labels(series.read(time, 0, z), scribbles))
+
+        return await run_in_threadpool(segment)
 
     @app.post("/api/volumes/{volume_id}/clean")
     async def volume_clean(
