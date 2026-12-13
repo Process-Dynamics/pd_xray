@@ -619,3 +619,20 @@ export async function cleanMask(
     headers: { "Content-Type": "application/gzip" },
   }))!;
 }
+
+/** Train a classifier on the labelled (brush) pixels of a slice and predict the whole slice (see
+ * `pd_xray.processing.segment_from_labels`). `mask` is the current scribbles; returns the predicted (y, x) mask. */
+export async function smartSegment(
+  volumeId: string,
+  mask: Uint8Array,
+  where: { time: number; z: number },
+  signal?: AbortSignal,
+): Promise<Uint8Array | null> {
+  const body = await gzip(mask);
+  return bytes(`/api/volumes/${volumeId}/segment?${query(where)}`, {
+    method: "POST",
+    body,
+    headers: { "Content-Type": "application/gzip" },
+    signal,
+  }) as Promise<Uint8Array>;
+}

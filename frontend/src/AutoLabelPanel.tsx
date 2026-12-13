@@ -10,7 +10,7 @@
 
 import { type MutableRefObject, useEffect, useMemo, useRef, useState } from "react";
 
-import { cleanMask, type CleanOperation, volumeBands, volumeThresholds } from "./api";
+import { cleanMask, type CleanOperation, smartSegment, volumeBands, volumeThresholds } from "./api";
 import { formatValue } from "./format";
 import { InfoBubble } from "./InfoBubble";
 import { bandsToMask, type LabelClass } from "./labels";
@@ -56,6 +56,7 @@ export function AutoLabelPanel(props: Props) {
   const [mapping, setMapping] = useState<number[]>([]);
   const [bands, setBands] = useState<Uint8Array | null>(null);
   const [cleaned, setCleaned] = useState<Uint8Array | null>(null);
+  const [segmented, setSegmented] = useState<Uint8Array | null>(null);
   const [operation, setOperation] = useState<CleanOperation>("remove_small");
   const [size, setSize] = useState(20);
   const [target, setTarget] = useState<number | null>(null);
@@ -70,13 +71,17 @@ export function AutoLabelPanel(props: Props) {
     setMapping((m) => (m.every((v) => v === 0 || known.has(v)) ? m : m.map((v) => (known.has(v) ? v : 0))));
     setTarget((t) => (t === null || known.has(t) ? t : null));
   }, [classes]);
-  const preview = useMemo(() => cleaned ?? (bands && bandsToMask(bands, mapping)), [cleaned, bands, mapping]);
+  const preview = useMemo(
+    () => cleaned ?? segmented ?? (bands && bandsToMask(bands, mapping)),
+    [cleaned, segmented, bands, mapping],
+  );
   useEffect(() => onPreview(preview), [preview, classes, onPreview]); // classes: recolour
   const drop = () => {
     if (request.current.timer !== null) window.clearTimeout(request.current.timer);
     request.current.controller?.abort();
     setBands(null);
     setCleaned(null);
+    setSegmented(null);
   };
   props.commitRef.current = drop; // so the overlay can drop the preview once a manual edit has committed it
   useEffect(drop, [volumeId, time, z]); // another slice: its own preview
@@ -97,6 +102,7 @@ export function AutoLabelPanel(props: Props) {
         if (!result || controller.signal.aborted) return;
         setBands(result);
         setCleaned(null);
+        setSegmented(null);
       });
     }, delay);
   };
@@ -127,6 +133,16 @@ export function AutoLabelPanel(props: Props) {
     if (!preview) return;
     props.onApply(preview, true);
     drop();
+  };
+
+  const smartSeg = async () => {
+    const source = props.mask();
+    if (!source) return;
+    const result = await track("Smart segment (training a classifier)", smartSegment(volumeId, source, { time, z }));
+    if (!result) return;
+    setBands(null);
+    setCleaned(null);
+    setSegmented(result);
   };
 
   const clean = async (onPreviewOnly: boolean) => {
@@ -251,6 +267,32 @@ export function AutoLabelPanel(props: Props) {
           </div>
         </>
       )}
+      <h3>
+        Smart segment (train from labels)
+        <InfoBubble title="Smart segment">
+          Paint a few strokes of each class with the brush, then this trains a classifier (random forest on intensity,
+          edge and texture features) on those pixels and labels the whole slice from it. Unlike thresholds it uses local
+          structure, so it can separate phases that look alike in brightness but differ in texture (e.g. dendrites vs.
+          liquid). It shows as a preview — Apply (Enter) to keep it, then correct by hand. The more representative your
+          strokes, the better.
+        </InfoBubble>
+      </h3>
+      <div className="label-actions">
+        <button onClick={() => void smartSeg()} title="Train on your brush strokes and label the whole slice">
+          Segment from my labels
+        </button>
+        <button
+          className="primary"
+          disabled={!segmented}
+          onClick={apply}
+          title="Put the prediction into the labels (Enter)"
+        >
+          Apply
+        </button>
+        <button disabled={!segmented} onClick={drop} title="Drop the prediction (Escape)">
+          Discard
+        </button>
+      </div>
       <h3>
         Cleanup
         <InfoBubble title="Cleanup">
