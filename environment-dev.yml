@@ -36,6 +36,7 @@ dependencies:
   - pytest=9.1.1
   - pip:
       - algotom==1.7.0           # stripe/ring removal methods (Vo et al.), sweep notebook tests only
+      - imageio-ffmpeg==0.6.0    # MP4 videos in notebooks (raw_to_reconstruction.ipynb); ships ffmpeg (x86 + aarch64)
       - -e ./packages/pd-xray-core
       - -e ./packages/pd-xray-storage[all]
       - -e ./packages/pd-xray-io[all]

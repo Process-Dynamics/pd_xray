@@ -29,6 +29,7 @@ import { DisplayPanel } from "../DisplayPanel";
 import { FileBrowser, type FileSelection } from "../FileBrowser";
 import { formatValue } from "../format";
 import { FrameSlider } from "../FrameSlider";
+import { SaveSlice } from "../SaveSlice";
 import { clampFrame } from "../scheduling";
 import { useShell } from "../Shell";
 import { CorrectionPanel, ReferenceDialog, type ReferenceFiles, type ReferenceKind } from "../TomoCorrection";
@@ -450,6 +451,15 @@ export function TomographyPage() {
               onDisplay={setViewDisplay}
               onAutoContrast={(how) => void autoContrast(how)}
             >
+              <SaveSlice
+                name={(shownData ?? dataset).name}
+                image={
+                  shown && shownData && shown.dataset.id === shownData.id
+                    ? { datasetId: shownData.id, frame: shown.frame, display: viewDisplay }
+                    : null
+                }
+                onError={showError}
+              />
               <CorrectionPanel
                 darks={darks}
                 flats={flats}

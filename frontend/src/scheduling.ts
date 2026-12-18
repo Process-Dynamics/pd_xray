@@ -65,6 +65,27 @@ export function osdLevels(width: number, height: number, levels: number): { minL
 }
 
 /**
+ * OpenSeadragon levels to load: all of them (`level` null: the viewer picks by zoom), or only server level `level`
+ * (clamped to the pyramid). `full` is the OpenSeadragon level of full resolution (server level = full - level) and
+ * `scale` each level's size relative to it, so image coordinates stay those of the full frame either way.
+ */
+export function shownLevels(
+  width: number,
+  height: number,
+  levels: number,
+  level: number | null,
+): { minLevel: number; maxLevel: number; full: number; scale: (osdLevel: number) => number } {
+  const { minLevel, maxLevel } = osdLevels(width, height, levels);
+  const fixed = level === null ? null : maxLevel - Math.min(Math.max(level, 0), levels - 1);
+  return {
+    minLevel: fixed ?? minLevel,
+    maxLevel: fixed ?? maxLevel,
+    full: maxLevel,
+    scale: (osdLevel) => 2 ** (osdLevel - maxLevel),
+  };
+}
+
+/**
  * The frame to prefetch after showing `current`: one more step in the direction from `previous`, or null if there was
  * no movement, a big jump (more than `maxStep` on an axis), or the step would leave the dataset.
  */

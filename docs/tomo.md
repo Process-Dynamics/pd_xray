@@ -314,6 +314,13 @@ with open_tomo_scan("scan_tomo.h5") as scan:          # one tomogram; for a seri
   a sample-only `ImageGeometry` from `SAMPLE_DIAMETER_MM` + centre), FBP/SIRT/TV, slice denoising; metrics (noise,
   CNR, edge σ, rings inner/outer, central bump, time), a CNR vs sharpness plot per stage, and full-slice + polar
   views.
+- **Every stage, over time:** `projection_stages(projections, index, *, flat, dark, corrections, time)` and
+  `sinogram_stages(projections, row, *, flat, dark, corrections, projections_used, time)` return each preprocessing
+  stage (`STAGES`: raw, outliers, transmission, flux, absorption, paganin, rings; only those switched on), computed by
+  the code of `prepare_block`. Notebook `examples/pd-xray-tomo/raw_to_reconstruction.ipynb` (data folder, reference
+  folder, time steps, angle, row; corrections from a series config): reference/defect figures, one time step stage by
+  stage (images, histograms, differences, profiles, slices), every time step cached in `stages.h5`, histograms and
+  statistics over time, beam level, space-time diagrams, montages, MP4 videos (needs `imageio-ffmpeg`, dev env).
 - **Scripts:** `examples/pd-xray-tomo/reconstruct.py file.h5 --angle-unit degree --centre auto --only-centre`, then
   `--centre <offset> -o volume.h5` (darks/flats from the file, or `--darks/--flats` files; `--rows 900:1100`).
   No corrections there yet; the full corrected run is `examples/pd-xray-tomo/reconstruct_corrected.py`.
@@ -430,6 +437,9 @@ python examples/pd-xray-tomo/view_volumes.py vol.h5 --crop 900:1100,400:1600,400
 | `paganin_filter(transmission, width_px)` | Paganin (CIL `PaganinProcessor`) → −ln, float32 |
 | `prepare_block(raw, dark, flat, corrections, *, rows)` | Raw (angle, y, x) → absorption with corrections |
 | `row_margin(corrections)` | Extra rows needed on each side of a block |
+| `correction_stages(raw, dark, flat, corrections, *, rows)` | Like `prepare_block`, keeping every stage: ({stage: block}, info) |
+| `projection_stages(projections, index, *, flat, dark, corrections, time)` | Every stage of one projection, {stage: (y, x)} |
+| `sinogram_stages(projections, row, *, flat, dark, corrections, projections_used, time)` | Every stage of one sinogram up to rings, {stage: (angle, x)} |
 | `remove_rings(sinograms, decNum, wname, sigma)` | CIL `RingRemover` on (angle, x) or (row, angle, x) |
 | `find_centre(sinogram, angles, angle_unit, method, *, angle_tolerance, search_range, initial_binning, smoothing)` | Centre of rotation offset (px): mirror (NumPy), xcorrelation, sharpness (CIL) |
 | `reconstruct_slice(sinogram, angles, angle_unit, centre_offset, filter, *, cutoff, pad)` | FBP of one sinogram, (y, x) float32 |

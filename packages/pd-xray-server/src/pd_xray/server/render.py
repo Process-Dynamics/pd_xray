@@ -18,6 +18,10 @@ from pd_xray.processing import TONE_PARAMS, tone_map
 ImageFormat = Literal["png", "jpeg"]
 MEDIA_TYPES: dict[str, str] = {"png": "image/png", "jpeg": "image/jpeg"}
 
+# Whole-frame downloads ("save the slice"): PNG is the rendered 8-bit view, TIFF the raw data values.
+DownloadFormat = Literal["png", "tiff"]
+DOWNLOAD_MEDIA: dict[str, str] = {"png": "image/png", "tiff": "image/tiff"}
+
 
 def level_count(height: int, width: int, tile_size: int) -> int:
     """Number of pyramid levels for a frame, down to the first level that fits in one tile."""
@@ -126,4 +130,12 @@ def encode(image: NDArray[np.uint8], fmt: ImageFormat) -> bytes:
         pil.save(buffer, format="PNG", compress_level=1)  # fast; size matters less than latency on a LAN
     else:
         pil.convert("RGB" if image.ndim == 3 else "L").save(buffer, format="JPEG", quality=90)
+    return buffer.getvalue()
+
+
+def encode_tiff(data: NDArray[Any]) -> bytes:
+    """Encode a (y, x) grey or (y, x, channel) frame as a single-page TIFF, keeping its dtype (raw-value export)."""
+    tifffile = import_optional("tifffile", "tiff", "pd-xray-io")
+    buffer = io.BytesIO()
+    tifffile.imwrite(buffer, np.ascontiguousarray(data))
     return buffer.getvalue()

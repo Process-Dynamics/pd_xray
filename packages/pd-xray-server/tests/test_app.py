@@ -83,6 +83,31 @@ def test_open_and_tiles(client: TestClient, root: Path) -> None:
     assert client.get(f"{base}/0/stats").status_code == 404
 
 
+def test_frame_image_download(client: TestClient, root: Path) -> None:
+    """Save the slice: PNG is the whole rendered frame (contrast applied), TIFF the raw data values."""
+    import tifffile
+
+    info = client.post("/api/datasets", json={"path": str(root / "scan.h5"), "dataset": "images"}).json()
+    base = f"/api/datasets/{info['id']}/frames"
+
+    png = client.get(f"{base}/1/image.png", params={"vmin": 20_000, "vmax": 20_255})
+    assert png.status_code == 200 and png.headers["content-type"] == "image/png"
+    assert png.headers["content-disposition"] == 'attachment; filename="scan_1.png"'
+    pixels = np.asarray(Image.open(io.BytesIO(png.content)))
+    assert pixels.shape == (600, 700)  # the whole frame, not one tile
+    np.testing.assert_array_equal(pixels, np.clip(DATA[1].astype(int) - 20_000, 0, 255))
+
+    tiff = client.get(f"{base}/1/image.tiff")
+    assert tiff.status_code == 200 and tiff.headers["content-type"] == "image/tiff"
+    assert tiff.headers["content-disposition"] == 'attachment; filename="scan_1.tif"'
+    raw = tifffile.imread(io.BytesIO(tiff.content))
+    assert raw.dtype == np.uint16  # raw values kept, no contrast
+    np.testing.assert_array_equal(raw, DATA[1])
+
+    assert client.get(f"{base}/1/image.gif").status_code == 422  # only png or tiff
+    assert client.get(f"{base}/9/image.png").status_code == 400  # frame out of range
+
+
 def test_value_range_job_reports_progress(client: TestClient, root: Path) -> None:
     info = client.post("/api/datasets", json={"path": str(root / "scan.h5"), "dataset": "images"}).json()
     with client.websocket_connect("/api/events") as ws:
@@ -772,6 +797,16 @@ def test_volume_labels(client: TestClient, root: Path) -> None:
     back = client.get(f"{base}/1/2")
     assert back.headers["content-encoding"] == "gzip"
     np.testing.assert_array_equal(np.frombuffer(back.content, np.uint8).reshape(30, 40), mask)
+
+    import tifffile  # save the mask as an image: raw class indices, PNG (8-bit grey) or TIFF (uint8)
+
+    gz = {"content": gzip.compress(mask.tobytes()), "headers": {"Content-Type": "application/gzip"}}
+    mask_png = client.post(f"/api/volumes/{volume['id']}/mask-image.png", **gz)
+    assert mask_png.status_code == 200 and mask_png.headers["content-type"] == "image/png"
+    np.testing.assert_array_equal(np.asarray(Image.open(io.BytesIO(mask_png.content))), mask)
+    mask_tiff = client.post(f"/api/volumes/{volume['id']}/mask-image.tiff", **gz)
+    assert mask_tiff.headers["content-type"] == "image/tiff"
+    np.testing.assert_array_equal(tifffile.imread(io.BytesIO(mask_tiff.content)), mask)
 
     wrong = client.put(f"{base}/1/3", content=gzip.compress(mask.tobytes()[:-1]))
     assert wrong.status_code == 400 and "30 x 40" in wrong.json()["detail"]

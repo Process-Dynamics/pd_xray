@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { clampFrame, LatestWins, nextFrame, osdLevels } from "./scheduling";
+import { clampFrame, LatestWins, nextFrame, osdLevels, shownLevels } from "./scheduling";
 
 describe("LatestWins", () => {
   it("runs only the latest request after the current load", () => {
@@ -70,6 +70,21 @@ describe("osdLevels", () => {
     expect(osdLevels(4096, 2304, 4)).toEqual({ minLevel: 9, maxLevel: 12 });
     expect(osdLevels(5120, 2101, 5)).toEqual({ minLevel: 9, maxLevel: 13 });
     expect(osdLevels(300, 200, 1)).toEqual({ minLevel: 9, maxLevel: 9 });
+  });
+});
+
+describe("shownLevels", () => {
+  it("loads every level, or only the chosen one, keeping scales relative to full resolution", () => {
+    // 2016 x 2016 with 512 px tiles: server levels 0..2, OpenSeadragon level 11 is full resolution.
+    const auto = shownLevels(2016, 2016, 3, null);
+    expect([auto.minLevel, auto.maxLevel, auto.full]).toEqual([9, 11, 11]);
+    const half = shownLevels(2016, 2016, 3, 1);
+    expect([half.minLevel, half.maxLevel, half.full]).toEqual([10, 10, 11]);
+    expect(half.scale(10)).toBe(0.5);
+    expect(half.scale(11)).toBe(1);
+    // A level beyond the pyramid (e.g. a smaller plane of the same volume) shows its coarsest level.
+    const coarse = shownLevels(2016, 300, 3, 5);
+    expect([coarse.minLevel, coarse.maxLevel]).toEqual([9, 9]);
   });
 });
 

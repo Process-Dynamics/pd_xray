@@ -21,7 +21,8 @@ Order used by `prepare_block` (and `reconstruct_tomogram`):
 
 import math
 import os
-from collections.abc import Mapping, Sequence
+from collections import deque
+from collections.abc import Iterator, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from typing import Any
@@ -380,6 +381,50 @@ def paganin_filter(transmission: NDArray[Any], width_px: float) -> NDArray[np.fl
     return np.asarray(-np.log(np.maximum(result, MIN_TRANSMISSION)), np.float32)
 
 
+def _correction_steps(
+    raw: NDArray[Any],
+    dark: NDArray[Any] | None,
+    flat: NDArray[Any],
+    corrections: Corrections | None,
+    info: dict[str, Any],
+    *,
+    every: bool,
+) -> Iterator[tuple[str, NDArray[Any]]]:
+    """The steps of `prepare_block`, yielding (stage name, block) after each; `prepare_block` keeps the last.
+
+    Blocks are (angle, y, x). A yielded block may be changed in place by the next step: copy what you keep. With
+    `every`, plain -ln T ("absorption") is also yielded before Paganin. Zingers replaced and flux levels go to `info`.
+    """
+    if raw.ndim != 3 or flat.shape != raw.shape[1:] or (dark is not None and dark.shape != raw.shape[1:]):
+        raise PdXrayError(f"Expected (angle, y, x) projections with (y, x) references, got {raw.shape}, {flat.shape}.")
+    c = corrections or Corrections()
+    yield "raw", raw
+    if c.defects is not None or c.zinger_k is not None:
+        frames, info["zingers"] = remove_outliers(
+            raw, dark, defects=c.defects, zinger_k=c.zinger_k, read_noise=c.read_noise
+        )
+        if c.defects is not None:
+            flat = fill_defects(np.array(flat, np.float32), c.defects)
+            if dark is not None:
+                dark = fill_defects(np.array(dark, np.float32), c.defects)
+        yield "outliers", frames
+    else:
+        frames = np.array(raw, np.float32)
+    beam = np.asarray(flat, np.float32) - (0 if dark is None else np.asarray(dark, np.float32))
+    if dark is not None:
+        frames -= dark
+    np.divide(frames, beam, out=frames, where=beam > 0)
+    frames[:, beam <= 0] = 1.0  # unlit pixels: treated as air
+    yield "transmission", frames
+    if c.air_columns:
+        info["flux_levels"] = normalise_flux(frames, c.air_columns)
+        yield "flux", frames
+    if c.paganin_px <= 0 or every:
+        yield "absorption", -np.log(np.maximum(frames, MIN_TRANSMISSION))
+    if c.paganin_px > 0:
+        yield "paganin", paganin_filter(frames, c.paganin_px)
+
+
 def prepare_block(
     raw: NDArray[Any],
     dark: NDArray[Any] | None,
@@ -403,29 +448,6 @@ def prepare_block(
     Raises:
         PdXrayError: If shapes don't match.
     """
-    if raw.ndim != 3 or flat.shape != raw.shape[1:] or (dark is not None and dark.shape != raw.shape[1:]):
-        raise PdXrayError(f"Expected (angle, y, x) projections with (y, x) references, got {raw.shape}, {flat.shape}.")
-    c = corrections or Corrections()
     info: dict[str, Any] = {}
-    if c.defects is not None or c.zinger_k is not None:
-        frames, info["zingers"] = remove_outliers(
-            raw, dark, defects=c.defects, zinger_k=c.zinger_k, read_noise=c.read_noise
-        )
-        if c.defects is not None:
-            flat = fill_defects(np.array(flat, np.float32), c.defects)
-            if dark is not None:
-                dark = fill_defects(np.array(dark, np.float32), c.defects)
-    else:
-        frames = np.array(raw, np.float32)
-    beam = np.asarray(flat, np.float32) - (0 if dark is None else np.asarray(dark, np.float32))
-    if dark is not None:
-        frames -= dark
-    np.divide(frames, beam, out=frames, where=beam > 0)
-    frames[:, beam <= 0] = 1.0  # unlit pixels: treated as air
-    if c.air_columns:
-        info["flux_levels"] = normalise_flux(frames, c.air_columns)
-    if c.paganin_px > 0:
-        absorption = paganin_filter(frames, c.paganin_px)
-    else:
-        absorption = -np.log(np.maximum(frames, MIN_TRANSMISSION))
-    return np.ascontiguousarray(absorption[:, rows, :]), info
+    _, block = deque(_correction_steps(raw, dark, flat, corrections, info, every=False), maxlen=1)[0]  # the last
+    return np.ascontiguousarray(block[:, rows, :]), info

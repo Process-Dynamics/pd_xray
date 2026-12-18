@@ -566,6 +566,50 @@ export function tileUrl(
   return `/api/datasets/${id}/frames/${frameKey(frame)}/tiles/${level}/${column}_${row}.${display.format}?${params}`;
 }
 
+/** File formats for "save the slice": png is the rendered 8-bit view, tiff the raw data values. */
+export type DownloadFormat = "png" | "tiff";
+
+/**
+ * URL of the whole current frame as one downloadable file. `png` is the rendered view (contrast, colour map and tone
+ * from `display`), `tiff` the raw data values (display is ignored). `pipeline` (from a preview) exports the processed
+ * frame.
+ */
+export function imageUrl(
+  id: string,
+  frame: number[],
+  fmt: DownloadFormat,
+  display?: Display,
+  pipeline?: string,
+): string {
+  const params = query({
+    ...(display && fmt === "png"
+      ? {
+          vmin: display.vmin,
+          vmax: display.vmax,
+          cmap: display.cmap,
+          ...(isDefaultTone(display.tone) ? {} : { tone: JSON.stringify(display.tone) }),
+        }
+      : {}),
+    ...(pipeline ? { pipeline } : {}),
+  });
+  const q = params.toString();
+  return `/api/datasets/${id}/frames/${frameKey(frame)}/image.${fmt}` + (q ? `?${q}` : "");
+}
+
+/** The whole frame as file bytes (see `imageUrl`); errors carry the server's message. */
+export const frameImage = (id: string, frame: number[], fmt: DownloadFormat, display?: Display, pipeline?: string) =>
+  bytes(imageUrl(id, frame, fmt, display, pipeline)) as Promise<Uint8Array>;
+
+/** The current slice mask as file bytes: raw class indices (0 = not labelled), png as 8-bit grey or tiff uint8. */
+export async function maskImage(volumeId: string, mask: Uint8Array, fmt: DownloadFormat): Promise<Uint8Array> {
+  const body = await gzip(mask);
+  return (await bytes(`/api/volumes/${volumeId}/mask-image.${fmt}`, {
+    method: "POST",
+    body,
+    headers: { "Content-Type": "application/gzip" },
+  }))!;
+}
+
 export const DEFAULT_TONE: Tone = {
   exposure: 0,
   contrast: 0,

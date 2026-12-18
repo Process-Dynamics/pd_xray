@@ -31,6 +31,7 @@ import { IndexSlider } from "../IndexSlider";
 import { InfoBubble } from "../InfoBubble";
 import { LabelOverlay, type OverlayState, type Tool } from "../LabelOverlay";
 import { CLASS_COLOURS, hexColour, type LabelClass, type LabelsInfo, type Mask, parseHex } from "../labels";
+import { SaveSlice } from "../SaveSlice";
 import { useShell } from "../Shell";
 import { type View, Viewer } from "../Viewer";
 
@@ -619,6 +620,16 @@ export function LabellingPage() {
               onDisplay={setDisplay}
               onAutoContrast={(mode) => void autoContrast(mode)}
             >
+              <SaveSlice
+                name={volume.planes.xy.name}
+                image={
+                  shown && shown.dataset.id === volume.planes.xy.id
+                    ? { datasetId: volume.planes.xy.id, frame: shown.frame, display }
+                    : null
+                }
+                mask={{ volumeId: volume.id, mask: () => (ready && mask.current ? mask.current.data : null) }}
+                onError={showError}
+              />
               <h3>Store</h3>
               <dl className="volume-info">
                 <dt>Stores</dt>

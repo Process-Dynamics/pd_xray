@@ -222,6 +222,10 @@ server keeps running; its terminal shows where it crashed. Frames read later run
 - **Reading**: tiles come from the stored levels (½, ¼, ⅛), so the whole slice shows from few chunks; full resolution
   is read only for the tiles on screen when zoomed in. Decoded chunks stay in the server cache (`--cache-gb`): the
   next slices in the same 128-voxel block are fast. A larger cache helps on a workstation (e.g. `--cache-gb 16`).
+- **Resolution** (right): **Auto** picks the level for the zoom (default). Or choose one level (Full, 1/2, 1/4, …,
+  sizes of the xy slice) to show at every zoom, e.g. to compare binned and full data. Only the opened data's levels
+  are listed ("computed": not stored, made from the coarsest stored one). A slice that fits one tile (≤ 512 px) has
+  only full resolution. Display only: contrast and Save slice are unchanged.
 - **Contrast**: one for all views (values in 1/pixel). Auto, the histogram and the frame range use the ⅛ level of the
   xy slice (fast; averaging narrows the range a little).
 - **3D**: press **Render** for the cut-away view of the current tomogram with the current contrast and angles
