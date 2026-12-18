@@ -381,6 +381,43 @@ def _projection_indices(n_angles: int, projections_used: slice | None) -> range:
     return used
 
 
+def _read_block(
+    projections: Any,
+    rows: range,
+    used: range,
+    time: int | None,
+    flat: NDArray[Any],
+    dark: NDArray[Any] | None,
+    corrections: Corrections,
+) -> tuple[NDArray[Any], NDArray[Any] | None, NDArray[Any], Corrections, slice]:
+    """Rows `rows` of the `used` projections plus `row_margin` rows on each side, with references and corrections
+    cut to the same rows.
+
+    Returns:
+        (raw (angle, block rows, x), dark rows or None, flat rows, corrections for the block, the kept rows within
+        the block).
+
+    Raises:
+        PdXrayError: If the rows or whole-frame inputs don't fit the projections.
+    """
+    height, width = tuple(projections.shape)[-2:]
+    if rows.step != 1 or len(rows) == 0 or rows.start < 0 or rows.stop > height:
+        raise PdXrayError(f"Rows must be a non-empty range with step 1 within 0 to {height}, got {rows}.")
+    c = corrections
+    for name, frame in (("flat", flat), ("dark", dark), ("defects", c.defects)):
+        if frame is not None and frame.shape != (height, width):
+            raise PdXrayError(f"The {name} frame is {frame.shape}; it must be a whole frame {(height, width)}.")
+    margin = row_margin(c)
+    lo, hi = max(0, rows.start - margin), min(height, rows.stop + margin)
+    key = (slice(used.start, used.stop, used.step), slice(lo, hi), slice(None))
+    raw = np.asarray(projections[key] if time is None else projections[(time,) + key])  # (angle, rows, x)
+    if c.defects is not None or np.ndim(c.read_noise) == 2:
+        noise = c.read_noise[lo:hi] if np.ndim(c.read_noise) == 2 else c.read_noise  # type: ignore[index]
+        c = dataclasses.replace(c, defects=None if c.defects is None else c.defects[lo:hi], read_noise=noise)
+    block_dark = None if dark is None else dark[lo:hi]
+    return raw, block_dark, flat[lo:hi], c, slice(rows.start - lo, rows.stop - lo)
+
+
 def reconstruct_rows(
     projections: Any,
     rows: range,
@@ -420,33 +457,12 @@ def reconstruct_rows(
         PdXrayError: If the inputs don't fit.
         MissingDependencyError: If CIL is not installed.
     """
-    shape = tuple(projections.shape)
-    n_angles, height, width = shape[-3:]
+    n_angles, _, width = tuple(projections.shape)[-3:]
     values = _checked_angles(angles, angle_unit, n_angles)
     used = _projection_indices(n_angles, projections_used)
-    if rows.step != 1 or len(rows) == 0 or rows.start < 0 or rows.stop > height:
-        raise PdXrayError(f"Rows must be a non-empty range with step 1 within 0 to {height}, got {rows}.")
     c = corrections or Corrections()
-    for name, frame in (("flat", flat), ("dark", dark), ("defects", c.defects)):
-        if frame is not None and frame.shape != (height, width):
-            raise PdXrayError(f"The {name} frame is {frame.shape}; it must be a whole frame {(height, width)}.")
-    margin = row_margin(corrections)
-    lo, hi = max(0, rows.start - margin), min(height, rows.stop + margin)
-    key = (slice(used.start, used.stop, used.step), slice(lo, hi), slice(None))
-    raw = np.asarray(projections[key] if time is None else projections[(time,) + key])  # (angle, rows, x)
-    block_corrections = c
-    if c.defects is not None or np.ndim(c.read_noise) == 2:
-        noise = c.read_noise[lo:hi] if np.ndim(c.read_noise) == 2 else c.read_noise  # type: ignore[index]
-        block_corrections = dataclasses.replace(
-            c, defects=None if c.defects is None else c.defects[lo:hi], read_noise=noise
-        )
-    absorption, _ = prepare_block(
-        raw,
-        None if dark is None else dark[lo:hi],
-        flat[lo:hi],
-        block_corrections,
-        rows=slice(rows.start - lo, rows.stop - lo),
-    )
+    raw, block_dark, block_flat, block_corrections, kept = _read_block(projections, rows, used, time, flat, dark, c)
+    absorption, _ = prepare_block(raw, block_dark, block_flat, block_corrections, rows=kept)
     del raw
     sinograms = absorption.transpose(1, 0, 2)  # (row, angle, x), ASTRA order
     if c.rings is not None:

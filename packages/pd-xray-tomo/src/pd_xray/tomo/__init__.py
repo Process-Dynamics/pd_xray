@@ -1,5 +1,6 @@
 """Tomography for pd_xray: raw scans in HDF5 (layouts, tomograms from projections spread over files, angles), dark/flat
-references, flat/dark correction, sinograms and reconstruction (CIL; installed with conda, imported when used).
+references, flat/dark correction, sinograms, every preprocessing stage (to show them) and reconstruction (CIL;
+installed with conda, imported when used).
 
 Kept apart from radiography (`pd_xray.processing`): the two workflows evolve separately.
 """
@@ -44,6 +45,7 @@ from pd_xray.tomo.scans import (
     read_angles,
 )
 from pd_xray.tomo.sinograms import sinogram
+from pd_xray.tomo.stages import STAGES, correction_stages, projection_stages, sinogram_stages
 
 __all__ = [
     "CENTRE_METHODS",
@@ -52,6 +54,7 @@ __all__ = [
     "MIN_TRANSMISSION",
     "NXTOMO",
     "OUTPUTS",
+    "STAGES",
     "AngleUnit",
     "CentreMethod",
     "Corrections",
@@ -63,6 +66,7 @@ __all__ = [
     "TomogramPart",
     "acquisition_geometry",
     "average_references",
+    "correction_stages",
     "count_projections",
     "detect_tomo_layout",
     "fill_defects",
@@ -76,6 +80,7 @@ __all__ = [
     "open_tomo_series",
     "paganin_filter",
     "prepare_block",
+    "projection_stages",
     "read_angles",
     "reconstruct_rows",
     "reconstruct_slice",
@@ -84,5 +89,6 @@ __all__ = [
     "remove_rings",
     "row_margin",
     "sinogram",
+    "sinogram_stages",
     "sum_frames",
 ]

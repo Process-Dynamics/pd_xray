@@ -11,7 +11,7 @@ import OpenSeadragon from "openseadragon";
 import { useEffect, useRef } from "react";
 
 import { api, ApiError, type DatasetInfo, type Display, frameKey, type Preview, type Step, tileUrl } from "./api";
-import { LatestWins, nextFrame, osdLevels } from "./scheduling";
+import { LatestWins, nextFrame, shownLevels } from "./scheduling";
 
 export interface View {
   dataset: DatasetInfo;
@@ -20,6 +20,8 @@ export interface View {
   display: Omit<Display, "vmin" | "vmax"> & { vmin: number | null; vmax: number | null };
   /** Pipeline steps to preview, or null for the original data. `client` identifies this tab to the server. */
   processing: { steps: Step[]; client: string } | null;
+  /** Show only this server pyramid level (0 = full resolution) at every zoom; null or absent: chosen by zoom. */
+  level?: number | null;
 }
 
 const viewKey = (v: View) =>
@@ -32,6 +34,7 @@ const viewKey = (v: View) =>
     v.display.format,
     JSON.stringify(v.display.tone),
     v.processing ? JSON.stringify(v.processing.steps) : "",
+    v.level ?? "",
   ].join("|");
 
 /** A draggable horizontal line at image row `row` (0 … height - 1) of an image `width` pixels wide. */
@@ -131,7 +134,12 @@ export function Viewer({ view, onShown, onLoading, onPreview, onError, rowLine =
         vmin: next.display.vmin ?? preview?.stats.low ?? 0,
         vmax: next.display.vmax ?? preview?.stats.high ?? 1,
       };
-      const { minLevel, maxLevel } = osdLevels(width, height, preview?.levels ?? dataset.levels);
+      const { minLevel, maxLevel, full, scale } = shownLevels(
+        width,
+        height,
+        preview?.levels ?? dataset.levels,
+        next.level ?? null,
+      );
       const size = `${dataset.id}:${width}x${height}`;
       const refit = osd.world.getItemCount() === 0 || size !== shownSize;
       let item: OpenSeadragon.TiledImage | null = null;
@@ -177,9 +185,10 @@ export function Viewer({ view, onShown, onLoading, onPreview, onError, rowLine =
           tileOverlap: 0,
           minLevel,
           maxLevel,
+          getLevelScale: scale, // relative to full resolution, also when maxLevel is a fixed coarser level
           getTileUrl: (level: number, x: number, y: number) => {
-            tiles.set(`${level}/${x}/${y}`, [maxLevel - level, x, y]);
-            return tileUrl(dataset.id, frame, maxLevel - level, x, y, display, preview?.pipeline);
+            tiles.set(`${level}/${x}/${y}`, [full - level, x, y]);
+            return tileUrl(dataset.id, frame, full - level, x, y, display, preview?.pipeline);
           },
         },
         // A new image size replaces everything at once; otherwise the frame loads hidden on top of the current one.

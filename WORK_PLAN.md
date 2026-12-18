@@ -68,6 +68,9 @@ and real-NAS/S3 checks (need bucket access, D12).
 
 ## In progress / awaiting review ([~])
 
+- **Viewer resolution level (Volumes)**: side-panel Resolution: Auto (by zoom) or one fixed pyramid level, listed
+  from the opened data. Viewer `View.level`; `shownLevels` keeps full-res image coordinates. Other pages: later.
+  Built + unit-tested; **not yet tried in the browser on real data**.
 - **5.2–5.2e open tomography scans**: open HDF5 projection series, cut into tomograms across files; layout detect
   (NXtomo/DX) or user-picks; HDF5 contents page (`/contents`); isolated child process for crash-prone HDF5; angles
   from a separate file; tomograms span files. Built + headless-tested on synthetic; **real new files not fully tried**.
@@ -102,6 +105,12 @@ and real-NAS/S3 checks (need bucket access, D12).
     fall in a phase's band.
   - Open: coarser rounding (IMC detail?); stale levels after overwrite; resume doesn't voxel-check; spawn workers
     can't pickle volumes/storages.
+- **5.14 raw → reconstruction showcase** [~]: `pd_xray.tomo.stages` (`STAGES`, `correction_stages`,
+  `projection_stages`, `sinogram_stages`): every preprocessing stage, same code as `prepare_block` (shared generator
+  `_correction_steps`; `reconstruct_rows` block reading split into `_read_block`). Notebook
+  `examples/pd-xray-tomo/raw_to_reconstruction.ipynb`: data folder + reference folder + time steps + angle + row,
+  corrections from a series YAML; figures, `stages.h5` cache, histograms over time, MP4 videos. Real rampdown run by
+  user; slices untested here (no GPU on this box).
 
 ## Todo ([ ])
 
@@ -136,6 +145,17 @@ and real-NAS/S3 checks (need bucket access, D12).
   endpoint/bucket/prefix + file list. No credentials ever committed. **User to decide on purging history.**
 
 ## Decisions log (compressed; newest first)
+
+- 2026-12-18: Fixed display level = OpenSeadragon min/maxLevel pinned + custom `getLevelScale` (no server change).
+- 2026-12-17: RECON_PLAN Gate 0 closed: noise + view aliasing dominate (rings ~1 %); legacy flux normalisation
+  dropped, ring removal kept, Paganin ≤ 1.5 px for IMCs; Phase 1.2 and Phase 2 skipped; next Phase 1.3/1.4.
+- 2026-12-15: No air in the 4D field of view (alumina tube in SiC). Phase 0 compares flux normalisation off vs the legacy
+  crucible-column one; measurement region = fitted sample circle (see `RECON_PLAN.md`). Library unchanged until Gate 0.
+- 2026-12-15: 4D reconstruction work now follows `RECON_PLAN.md` (phases 0-4, gates; segmentation/tracking
+  later). No TomoPy (unmaintained). Algotom, PyTorch: dev env only. Phase 0 = `examples/pd-xray-tomo/recon_phase0/`.
+- 2026-12-13: 5.14: stage data in the library (tomo), all rendering (matplotlib, video) in the notebook. MP4 via
+  `imageio-ffmpeg` 0.6.0, dev env only (pip; bundles ffmpeg, aarch64 wheel exists). Notebook shows every correction
+  stage from raw to FBP over time.
 
 - 2026-12-12: 5.13c-4 BUILT: random-forest pixel classifier trained on the user's labels, to speed up labelling
   (Otsu bands can't separate IMCs/dendrites by texture/shape). New dep scikit-learn as pd-xray-processing `[ml]` extra

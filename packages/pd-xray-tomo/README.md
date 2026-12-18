@@ -2,7 +2,8 @@
 
 Tomography: raw scans in HDF5 (NXtomo, Data Exchange or a given layout), tomograms over time from projections spread
 over files, angles, dark/flat references, flat/dark correction, sinograms, projection preprocessing (bad pixels and
-detector bands, zingers, flux normalisation, Paganin phase retrieval; NumPy/SciPy) and parallel-beam reconstruction
+detector bands, zingers, flux normalisation, Paganin phase retrieval; NumPy/SciPy; every stage kept on request, to show
+them) and parallel-beam reconstruction
 (FBP with CIL + ASTRA on the GPU: centre of rotation, rings, slices, whole tomograms slab by slab). CIL is not on pip:
 `python3 install.py` in the repository sets it up (x86: conda; aarch64: built from source, FBP filtering in SciPy).
 

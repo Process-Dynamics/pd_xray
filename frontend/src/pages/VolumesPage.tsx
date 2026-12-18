@@ -4,7 +4,9 @@
 // all. Tiles come from the stored resolution levels (a coarse view reads few chunks; full resolution only where
 // zoomed in). On xz and yz a line marks the xy slice and can be dragged. The 3D view is rendered by the server on
 // request (seconds) from a small stored level, with the current contrast.
-// Side panel: layout, contrast/histogram (shared by all views), what the reconstruction recorded per time step.
+// Resolution: Auto (the viewer picks the level for the zoom) or one pyramid level for every zoom, listed from the
+// opened data (a slice that fits one tile has only full resolution).
+// Side panel: layout, resolution, contrast/histogram (shared by all views), what the reconstruction recorded per time step.
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
@@ -39,6 +41,9 @@ const LAYOUTS: { value: Layout; label: string; title: string }[] = [
 const ACROSS: Record<Plane, "z" | "y" | "x"> = { xy: "z", xz: "y", yz: "x" };
 const CUTAWAY_SIZE = 600;
 const baseName = (path: string) => path.split("/").pop() ?? path;
+/** Display name of pyramid level `level` of an image `width` x `height`: its fraction and size in pixels. */
+const levelName = (level: number, width: number, height: number) =>
+  `${level === 0 ? "Full" : `1/${2 ** level}`} (${Math.ceil(width / 2 ** level)} × ${Math.ceil(height / 2 ** level)})`;
 const middle = (volume: VolumeInfo): Record<Plane, number> => ({
   xy: Math.floor(volume.shape[1]! / 2),
   xz: Math.floor(volume.shape[2]! / 2),
@@ -50,6 +55,7 @@ export function VolumesPage() {
   const [volume, setVolume] = useState<VolumeInfo | null>(null);
   const [connection, setConnection] = useState<string | undefined>(undefined);
   const [layout, setLayout] = useState<Layout>("all");
+  const [level, setLevel] = useState<number | null>(null); // null: by zoom
   const [time, setTime] = useState(0);
   const [position, setPosition] = useState<Record<Plane, number>>({ xy: 0, xz: 0, yz: 0 });
   const [display, setDisplay] = useState<Display>({
@@ -99,6 +105,7 @@ export function VolumesPage() {
       setConnection(selection.connection);
       setTime(0);
       setPosition(start);
+      setLevel(null);
       setShown({});
       setCutaway(null);
       setDisplay((d) => ({ ...d, vmin: stats.low, vmax: stats.high }));
@@ -138,9 +145,10 @@ export function VolumesPage() {
       frame: [time, position[plane]],
       display,
       processing: null,
+      level,
     });
     return { xy: make("xy"), xz: make("xz"), yz: make("yz") };
-  }, [volume, time, position, display]);
+  }, [volume, time, position, display, level]);
 
   const autoContrast = async (mode: "auto" | "full") => {
     if (!volume) return;
@@ -277,6 +285,8 @@ export function VolumesPage() {
     (v) => v,
   );
   const toneOperation = operations.find((op) => op.name === "tone");
+  // Levels of the largest plane; a smaller plane shows its coarsest level for a level it doesn't have.
+  const levelCount = volume ? Math.max(...PLANES.map((p) => volume.planes[p].levels)) : 1;
 
   return (
     <div className="page">
@@ -329,6 +339,30 @@ export function VolumesPage() {
                 </button>
               ))}
             </div>
+            <h3>Resolution</h3>
+            {levelCount > 1 ? (
+              <div className="field-grid">
+                <span>Level</span>
+                <select
+                  value={level ?? "auto"}
+                  onChange={(e) => setLevel(e.target.value === "auto" ? null : Number(e.target.value))}
+                  title={
+                    "Auto: the level that matches the zoom (full resolution where zoomed in). A fixed level is " +
+                    "shown at every zoom; data, contrast and Save slice are unchanged. Sizes are of the xy slice."
+                  }
+                >
+                  <option value="auto">Auto (by zoom)</option>
+                  {Array.from({ length: levelCount }, (_, n) => (
+                    <option key={n} value={n}>
+                      {levelName(n, volume.planes.xy.width, volume.planes.xy.height)}
+                      {n > 0 && n >= volume.levels ? ", computed" : ""}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            ) : (
+              <p className="muted">Full resolution only: the slices fit in one tile.</p>
+            )}
             <DisplayPanel
               dataset={volume.planes.xy}
               display={display}
